@@ -11,9 +11,18 @@
 """
 import asyncio
 import logging
+import os
 import sys
 
-from aiogram import Bot, Dispatcher
+# v106: второй сервис Railway для витрины без своего домена. С переменной STORE_PROXY_ONLY=1
+# запускается только передатчик (store_proxy.py) — ни бота, ни базы, ни сайта. Иначе на одном
+# токене оказались бы два бота, и основной начал бы терять сообщения.
+if os.getenv("STORE_PROXY_ONLY") == "1" and __name__ == "__main__":
+    import store_proxy
+    store_proxy.run()
+    sys.exit(0)
+
+from aiogram import Bot, Dispatcher  # noqa: E402
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.types import BotCommand

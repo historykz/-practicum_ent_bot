@@ -106,6 +106,13 @@ def device_key(ua: str, source: str) -> str:
 
 
 def client_ip(request) -> str:
+    # v106: витрина через передатчик — настоящий адрес покупателя передатчик прислал отдельно (ключ проверен)
+    try:
+        ov = request.get("client_ip_override")
+    except Exception:
+        ov = None
+    if ov:
+        return str(ov)[:64]
     # Railway дописывает настоящий адрес последним; первые значения может подставить кто угодно
     xff = request.headers.get("X-Forwarded-For") or ""
     return (xff.split(",")[-1].strip() if xff else (request.remote or ""))[:64]

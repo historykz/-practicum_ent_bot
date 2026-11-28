@@ -64,6 +64,19 @@ async def store_middleware(request: web.Request, handler):
         host_on = st.is_store_host(request.host)
     else:
         host_on = await asyncio.to_thread(st.is_store_host, request.host)
+    # v106: витрина без своего домена — запрос пришёл через передатчик (второй сервис Railway).
+    # Пометка сама по себе только включает витрину; IP покупателя берём, только если совпал ключ.
+    mark = request.headers.get("X-Smartent-Store")
+    if mark and not host_on:
+        host_on = True
+        key = await asyncio.to_thread(st.proxy_key)
+        if mark == key:
+            ip = (request.headers.get("X-Smartent-Client-IP") or "").strip()
+            if ip:
+                request["client_ip_override"] = ip[:64]
+            fh = st.normalize_host(request.headers.get("X-Forwarded-Host") or "")
+            if fh:
+                request["store_public_host"] = fh
     preview = False
     if not host_on:
         p = request.path
@@ -125,7 +138,8 @@ async def chrome_context(request: web.Request, tg_id) -> dict:
         "bot_username": config.WEB_BOT_USERNAME,
         "share": None,
         "share_lesson": None,
-        "site_base": st.store_url() or f"{request.scheme}://{request.host}",
+        "site_base": st.store_url() or (f"https://{request['store_public_host']}" if request.get("store_public_host")
+                                        else f"{request.scheme}://{request.host}"),
         "plural": st.plural,
     }
 
@@ -387,7 +401,7 @@ async def admin_page(request: web.Request) -> web.Response:
         for o in orders:
             if o["status"] == "pending":
                 o["extra_cands"] = st.extra_candidates(o["subject_id"])
-        return {"cfg": st.settings(), "courses": st.admin_courses(), "orders": orders,
+        return {"cfg": st.settings(), "courses": st.admin_courses(), "orders": orders, "proxy_key": st.proxy_key(),
                 "counts": st.counts(), "buyers": st.buyers(q) if tab == "buyers" else [],
                 "host": st.store_host(), "store_url": st.store_url()}
 
