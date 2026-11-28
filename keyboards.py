@@ -429,6 +429,7 @@ def admin_menu_kb(lang: str, tg_id: int = None) -> InlineKeyboardMarkup:
         kb.button(text="👤 Аккаунты", callback_data="acc:menu")
         kb.button(text="🏠 Главное меню бота", callback_data="mmadm:menu")
         kb.button(text="🛒 Витрина", callback_data="stm:home")
+        kb.button(text="🎨 Фон сайта", callback_data="sbg:home")
 
     kb.button(text=t("btn_back", lang), callback_data="m:menu")
     kb.adjust(2)

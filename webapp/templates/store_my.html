@@ -6,8 +6,31 @@
 <h1>Мои курсы</h1>
 <p class="muted">{{ store_user.display if store_user else '' }}{% if store_user and store_user.phone_label %} · {{ store_user.phone_label }}{% endif %}</p>
 {% if my_premium %}<div class="st-alert st-alert-ok">💎 У вас Premium {{ my_premium.label }}: открыты курсы по подписке и задания Premium.</div>{% endif %}
-{% if sent %}<div class="st-alert st-alert-ok">✅ Чек отправлен (заявка №{{ sent }}). Мы проверим оплату и откроем курс. Обновите эту страницу позже.</div>{% endif %}
+{% if sent %}<div class="st-alert st-alert-ok">✅ Чек отправлен (заявка №{{ sent }}). Мы проверим оплату и откроем доступ.</div>{% endif %}
+{% if store_user and not store_tg_linked and store_bot_link %}
+<div class="st-tg-must{% if sent %} st-tg-must-hot{% endif %}" id="tg-must">
+  <div class="st-tg-must-head">⚠️ ОБЯЗАТЕЛЬНО</div>
+  <p class="st-tg-must-main">Откройте наш Telegram-бот <b>@{{ bot_username }}</b> со своего <b>основного</b> аккаунта Telegram и нажмите <b>«Старт»</b>.</p>
+  <p>Только так вы узнаете, что оплата проверена и доступ открыт. Туда же придут ответы по оплате.</p>
+  <a class="btn st-btn-big st-w100 st-tg-btn" href="{{ store_bot_link }}" target="_blank" rel="noopener">✈️ Открыть бот и нажать «Старт»</a>
+  <p class="muted st-small">Юзернейм в Telegram не нужен: по этой кнопке бот запомнит вас сам. После «Старт» обновите эту страницу.</p>
+</div>
+{% elif store_user and store_tg_linked %}
+<div class="st-alert st-alert-ok">✅ Telegram привязан: сообщения об оплате придут в бот @{{ bot_username }}.</div>
+{% endif %}
 
+
+{% if mine or my_lessons %}
+<details class="st-howto" open>
+  <summary>📖 Как учиться — 4 шага</summary>
+  <ol>
+    <li><b>Откройте курс:</b> «Начать» или «Все уроки». Уроки идут по порядку в «Программе курса».</li>
+    <li><b>В каждом уроке сверху вниз:</b> конспект, видео, задания, затем тест «Проверьте себя».</li>
+    <li><b>Тест</b> показывает, поняли ли вы тему. После него видно ошибки — разберите их и переходите дальше.</li>
+    <li><b>Что-то непонятно?</b> Напишите менеджеру — кнопки внизу страницы. Поможем разобраться.</li>
+  </ol>
+</details>
+{% endif %}
 {% if mine %}
 <div class="st-mine">
   {% for c in mine %}

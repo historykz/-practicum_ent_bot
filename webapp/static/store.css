@@ -327,3 +327,19 @@ a.st-topic-t:hover { text-decoration: underline; }
 @media (max-width: 340px) { .st-prog-grid { grid-template-columns: 1fr; } }
 
 .btn.btn-primary.st-kaspi-link { background: #f14635; color: #fff; border: none; }
+
+/* v105: строго — привязать Telegram после чека */
+.st-tg-must { border: 3px solid #ef4444; background: rgba(239, 68, 68, .07); border-radius: 20px; padding: 16px 18px; margin: 0 0 16px; }
+.st-tg-must p { margin: 6px 0; }
+.st-tg-must-head { font-weight: 900; font-size: 1.25rem; color: #dc2626; letter-spacing: .04em; }
+.st-tg-must-main { font-size: 1.08rem; }
+.st-tg-must-hot { animation: st-tg-pulse 1.4s ease-in-out 3; box-shadow: 0 0 0 4px rgba(239, 68, 68, .18); }
+@keyframes st-tg-pulse { 50% { box-shadow: 0 0 0 10px rgba(239, 68, 68, .08); } }
+.st-tg-must .btn.st-tg-btn.st-btn-big { background: #229ED9; color: #fff; border: none; margin-top: 10px; }
+.st-tg-note { color: #b91c1c; margin-top: 8px; }
+@media (prefers-color-scheme: dark) { .st-tg-note { color: #fca5a5; } .st-tg-must-head { color: #f87171; } }
+
+.st-howto { background: var(--bg-card); border: 1px solid var(--border); border-radius: 18px; padding: 12px 16px; margin: 0 0 16px; }
+.st-howto summary { cursor: pointer; font-weight: 800; font-size: 1.02rem; }
+.st-howto ol { margin: 10px 0 2px; padding-left: 22px; }
+.st-howto li { margin: 6px 0; }

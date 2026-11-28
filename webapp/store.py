@@ -20,6 +20,7 @@ import aiohttp_jinja2
 from aiohttp import web
 from aiohttp_session import get_session
 
+import config
 import utils
 from services import store_service as st
 from webapp import auth
@@ -37,7 +38,7 @@ _REWRITE = (
     (re.compile(r"^/(cabinet|classes|premium|account)(/.*)?$"), "/my"),
 )
 # Что открыто на адресе витрины: её страницы, урок со всеми частями и файлы
-_ALLOW = ("/course/", "/buy/", "/my", "/enter", "/signup", "/store/", "/learn/lesson/", "/learn/api/",
+_ALLOW = ("/course/", "/buy/", "/my", "/enter", "/signup", "/store/", "/bg/", "/learn/lesson/", "/learn/api/",
           "/learn/test/", "/interactive/", "/uploads/", "/static/", "/api/client-log", "/health", "/favicon")
 # Части урока: пускаем, только если сам урок открыт по правилу витрины
 _LESSON_PART = (
@@ -119,6 +120,9 @@ async def chrome_context(request: web.Request, tg_id) -> dict:
         "store_user": user,
         "mgr": manager_links(cfg),
         "kaspi": st.kaspi(),
+        "store_bot_link": (await asyncio.to_thread(st.bot_link, tg_id)) if user and user.get("store_user") else "",
+        "store_tg_linked": bool(user and user.get("store_tg_chat")),
+        "bot_username": config.WEB_BOT_USERNAME,
         "share": None,
         "share_lesson": None,
         "site_base": st.store_url() or f"{request.scheme}://{request.host}",
@@ -434,6 +438,8 @@ async def admin_approve(request: web.Request) -> web.Response:
     order = await asyncio.to_thread(st.get_order, oid)
     prem = int((order or {}).get("access_days") or 0) if data.get("premium") == "1" else None
     res = await asyncio.to_thread(st.approve, oid, tg_id, prem, data.getall("extra", []))
+    if res.get("ok") and not res.get("already"):
+        asyncio.create_task(st.notify_buyer(oid))
     msg = ("Доступ открыт" if res.get("ok") and not res.get("already") else
            "Доступ уже был открыт" if res.get("ok") else res.get("error") or "Ошибка")
     raise web.HTTPFound(f"/admin/store?message={msg}")
@@ -443,6 +449,8 @@ async def admin_reject(request: web.Request) -> web.Response:
     tg_id = await _admin(request)
     data = await request.post()
     res = await asyncio.to_thread(st.reject, int(request.match_info["order_id"]), tg_id, data.get("reason") or "")
+    if res.get("ok"):
+        asyncio.create_task(st.notify_buyer(int(request.match_info["order_id"])))
     raise web.HTTPFound("/admin/store?message=" + ("Заявка отклонена" if res.get("ok") else res.get("error") or "Ошибка"))
 
 

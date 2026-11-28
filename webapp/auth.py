@@ -319,8 +319,14 @@ async def nav_context(request: web.Request) -> dict:
         "is_admin": is_admin,
         "has_private_tests": has_private_tests,
     }
-    # v104: витрина — своя шапка, свой подвал, без Telegram и нижнего меню Smart ENT
+    # v105: свой фон сайта (код из админки) — в изолированной рамке позади страницы
     from services import store_service as _store
+    try:
+        from services import site_bg as _bg
+        ctx["site_bg"] = _bg.for_request(request.path, _store.active())
+    except Exception:
+        ctx["site_bg"] = None
+    # v104: витрина — своя шапка, свой подвал, без Telegram и нижнего меню Smart ENT
     if _store.active():
         from webapp import store as _store_web
         ctx.update(await _store_web.chrome_context(request, tg_id))

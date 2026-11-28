@@ -1073,6 +1073,112 @@ async def notify_admins(order: dict) -> int:
     return sent
 
 
+# ===================== Telegram покупателя (v105) =====================
+
+def link_token(tg_id: int) -> str:
+    """Личный код ссылки на бота для покупателя (создаётся один раз)."""
+    u = db.fetchone("SELECT id, store_link_token FROM users WHERE tg_id=? AND store_user=1", (int(tg_id),))
+    if not u:
+        return ""
+    if u.get("store_link_token"):
+        return u["store_link_token"]
+    tok = secrets.token_urlsafe(12).replace("-", "x").replace("_", "y")
+    db.execute("UPDATE users SET store_link_token=? WHERE id=?", (tok, u["id"]))
+    return tok
+
+
+def bot_link(tg_id: int) -> str:
+    """Ссылка «открыть бота» для этого покупателя: бот сам запомнит его Telegram — юзернейм не нужен."""
+    tok = link_token(tg_id)
+    return f"https://t.me/{config.WEB_BOT_USERNAME}?start=shop_{tok}" if tok else ""
+
+
+def buyer_chat(tg_id: int) -> Optional[int]:
+    u = db.fetchone("SELECT store_tg_chat FROM users WHERE tg_id=? AND store_user=1", (int(tg_id),))
+    return int(u["store_tg_chat"]) if u and u.get("store_tg_chat") else None
+
+
+def link_by_token(token: str, chat_id: int) -> Optional[dict]:
+    """Покупатель открыл бота по своей ссылке: запоминаем его Telegram. None — ссылка не наша/устарела."""
+    tok = re.sub(r"[^A-Za-z0-9]", "", token or "")[:40]
+    if len(tok) < 10:
+        return None
+    u = db.fetchone("SELECT * FROM users WHERE store_link_token=? AND store_user=1", (tok,))
+    if not u:
+        return None
+    db.execute("UPDATE users SET store_tg_chat=? WHERE id=?", (int(chat_id), u["id"]))
+    try:
+        from services import account_service as acc
+        acc.log_event(u["id"], u["tg_id"], "store_telegram_linked", f"chat={int(chat_id)}")
+    except Exception:
+        pass
+    return buyer(u["tg_id"])
+
+
+def _url_button(text: str, url: str):
+    from aiogram.types import InlineKeyboardButton
+    return InlineKeyboardButton(text=text, url=url) if (url or "").startswith("https://") else None
+
+
+def buyer_message(order: dict) -> tuple:
+    """Сообщение покупателю об итоге заявки и кнопки."""
+    from aiogram.types import InlineKeyboardMarkup
+    site = store_url()
+    what = (f"урок «{_esc(order['lesson_title'])}» из курса «{_esc(order['course_title'])}»" if order.get("lesson_id")
+            else f"курс «{_esc(order['course_title'])}»")
+    rows = []
+    if order.get("status") == "approved":
+        lines = [f"✅ <b>Доступ открыт!</b>", "", f"Открыт {what}.",
+                 f"Срок: {order['until_label'] or 'навсегда'}."]
+        if order.get("premium_label"):
+            lines.append(f"💎 Premium: {order['premium_label']}.")
+        if order.get("extra_titles"):
+            lines.append("➕ Также открыты: " + ", ".join(_esc(t) for t in order["extra_titles"]) + ".")
+        lines += ["", "Учитесь на сайте: «Мои курсы» → «Начать». Уроки идут по программе курса."]
+        b = _url_button("📚 Мои курсы", f"{site}/my" if site else "")
+        if b:
+            rows.append([b])
+    else:
+        lines = [f"❌ <b>Заявка №{order['id']} отклонена</b>", "", f"Покупка: {what}.",
+                 f"Причина: {_esc(order.get('admin_note') or 'оплата не найдена')}.", "",
+                 "Если вы уже оплатили, отправьте правильный чек на сайте или напишите менеджеру."]
+        b = _url_button("📎 Отправить чек заново", f"{site}/buy/{order['subject_id']}"
+                        + (f"?lesson={order['lesson_id']}" if order.get("lesson_id") else "") if site else "")
+        if b:
+            rows.append([b])
+    from webapp import store as _sw
+    m = _sw.manager_links(settings())
+    mrow = [x for x in (_url_button("💬 Менеджер в Telegram", m["tg_url"]), _url_button("💬 WhatsApp", m["wa_url"])) if x]
+    if mrow:
+        rows.append(mrow)
+    return "\n".join(lines), (InlineKeyboardMarkup(inline_keyboard=rows) if rows else None)
+
+
+async def notify_buyer(order_id: int) -> bool:
+    """Итог заявки — покупателю в его Telegram (если он привязал бота). Тихо, если не привязал."""
+    import asyncio
+    from aiogram import Bot
+    o = await asyncio.to_thread(get_order, int(order_id))
+    if not o or o.get("status") not in ("approved", "rejected"):
+        return False
+    chat = await asyncio.to_thread(buyer_chat, o["user_tg_id"])
+    if not chat:
+        return False
+    text, kb = await asyncio.to_thread(buyer_message, o)
+    bot = Bot(token=config.BOT_TOKEN)
+    try:
+        await bot.send_message(chat, text, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
+        return True
+    except Exception as e:
+        log.warning("витрина: уведомление покупателю (заявка %s): %s", order_id, e)
+        return False
+    finally:
+        try:
+            await bot.session.close()
+        except Exception:
+            pass
+
+
 def _esc(s: str) -> str:
     return (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 

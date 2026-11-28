@@ -599,6 +599,8 @@ def create_app() -> web.Application:
     menu_web.register_routes(app)
     from webapp import store as _store_web
     _store_web.register_routes(app)      # v104: витрина
+    from webapp import site_bg_web as _bg_web
+    _bg_web.register_routes(app)         # v105: свой фон сайта кодом
     app.on_startup.append(trash_web.start_purge_loop)
 
     return app

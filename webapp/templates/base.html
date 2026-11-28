@@ -14,9 +14,11 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="stylesheet" href="/static/style.css?v={{ static_v }}">
 {% if store_mode %}<link rel="stylesheet" href="/static/store.css?v={{ static_v }}">{% endif %}
+{% if site_bg %}<style>body{background:transparent!important}.site-bg{position:fixed;inset:0;width:100vw;height:100vh;border:0;z-index:-2;pointer-events:none;display:block}.site-bg-fade{position:fixed;inset:0;z-index:-1;background:var(--bg);pointer-events:none}</style>{% endif %}
 {% if not store_mode %}<script src="https://telegram.org/js/telegram-web-app.js"></script>{% endif %}
 </head>
 <body>
+{% if site_bg %}<iframe class="site-bg" src="{{ site_bg.src }}" sandbox="allow-scripts" aria-hidden="true" tabindex="-1" title="" loading="eager"></iframe>{% if site_bg.fade %}<div class="site-bg-fade" style="opacity:{{ site_bg.fade }}"></div>{% endif %}{% endif %}
 <script>
 // === Общие помощники страницы: диагностика, запросы с тайм-аутом, восстановление входа ===
 (function() {
