@@ -1,0 +1,169 @@
+{% extends "base.html" %}
+{% block title %}Витрина — Smart ENT{% endblock %}
+{% block page_title %}Витрина{% endblock %}
+{% block content %}
+<nav class="admin-crumbs"><a href="/admin">⚙️ Админ-панель</a><span>›</span><span class="crumb-current">🛒 Витрина</span></nav>
+<h1>🛒 Витрина</h1>
+<p class="muted">Отдельный сайт с курсами Smart ENT. Уроки, видео и отметки «бесплатно» берутся отсюда:
+  урок без отметки «платный» на витрине пробный, остальные открываются после покупки.</p>
+{% if message %}<div class="alert alert-ok">{{ message }}</div>{% endif %}
+<style>
+  .as-top { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin:8px 0 14px; }
+  .as-kpi { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin:10px 0 16px; }
+  .as-kpi div { border:1px solid var(--border); border-radius:14px; padding:10px 12px; }
+  .as-kpi b { display:block; font-size:1.3rem; }
+  .as-tabs { display:flex; gap:6px; flex-wrap:wrap; margin:6px 0 14px; }
+  .as-tabs a { padding:7px 12px; border:1px solid var(--border); border-radius:999px; color:var(--text); }
+  .as-tabs a.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .as-order { border:1px solid var(--border); border-radius:14px; padding:12px; margin:0 0 10px; display:grid; grid-template-columns:120px 1fr; gap:12px; }
+  .as-order img { width:120px; max-height:180px; object-fit:cover; border-radius:10px; border:1px solid var(--border); }
+  .as-pdf { display:flex; align-items:center; justify-content:center; width:120px; height:120px; border:1px dashed var(--border); border-radius:10px; font-size:2rem; }
+  .as-order form { display:inline-flex; gap:6px; margin:6px 6px 0 0; flex-wrap:wrap; align-items:center; }
+  .as-approve { display:flex !important; flex-direction:column; align-items:flex-start !important; border:1px solid var(--border); border-radius:12px; padding:8px 10px; }
+  .as-approve label { font-size:.9rem; }
+  .as-order input[type=text] { min-width:180px; }
+  .as-ctable { width:100%; border-collapse:collapse; }
+  .as-ctable td, .as-ctable th { padding:8px 6px; border-bottom:1px solid var(--border); vertical-align:top; text-align:left; }
+  .as-ctable input[type=text], .as-ctable input[type=number] { width:100%; min-width:70px; }
+  .as-ctable textarea { width:100%; min-height:38px; }
+  .as-ctable tr.on { background:rgba(79,124,255,.06); }
+  .as-small { font-size:.85rem; }
+  .as-form label { display:block; margin:0 0 12px; }
+  .as-form input[type=text], .as-form textarea { width:100%; }
+  .as-buyer { border:1px solid var(--border); border-radius:14px; padding:12px; margin:0 0 10px; }
+  .as-buyer form { display:inline-flex; gap:6px; flex-wrap:wrap; margin:6px 6px 0 0; align-items:center; }
+  .as-pw { border:2px solid #2fb457; border-radius:14px; padding:12px; margin:0 0 14px; }
+  .as-help { border:1px dashed var(--border); border-radius:14px; padding:12px 14px; margin:14px 0; }
+  @media (max-width:640px) { .as-order { grid-template-columns:1fr; } .as-ctable .as-hide-m { display:none; } }
+</style>
+
+<div class="as-top">
+  {% if store_url %}<a class="btn btn-primary" href="{{ store_url }}" target="_blank" rel="noopener">Открыть витрину ↗</a>
+  <span class="muted as-small">{{ host }}</span>{% else %}<span class="muted">Адрес витрины ещё не указан (вкладка «Настройки»).</span>{% endif %}
+  <a class="btn" href="/admin/store/preview">👀 Предпросмотр здесь</a>
+</div>
+<div class="as-kpi">
+  <div>Ждут проверки<b>{{ counts.pending }}</b></div>
+  <div>Оплачено заявок<b>{{ counts.approved }}</b></div>
+  <div>Получено<b>{{ counts.money }}</b></div>
+  <div>Покупателей<b>{{ counts.buyers }}</b></div>
+</div>
+<div class="as-tabs">
+  <a href="/admin/store?tab=orders" class="{% if tab == 'orders' %}on{% endif %}">Заявки{% if counts.pending %} ({{ counts.pending }}){% endif %}</a>
+  <a href="/admin/store?tab=courses" class="{% if tab == 'courses' %}on{% endif %}">Курсы</a>
+  <a href="/admin/store?tab=buyers" class="{% if tab == 'buyers' %}on{% endif %}">Покупатели</a>
+  <a href="/admin/store?tab=settings" class="{% if tab == 'settings' %}on{% endif %}">Настройки</a>
+</div>
+
+{% if tab == 'orders' %}
+<div class="as-tabs">
+  {% for k, t in [('pending','⏳ Ждут'), ('approved','✅ Открыты'), ('rejected','❌ Отклонены'), ('all','Все')] %}
+  <a href="/admin/store?tab=orders&status={{ k }}" class="{% if status == k %}on{% endif %}">{{ t }}</a>
+  {% endfor %}
+</div>
+<p class="muted as-small">Новая заявка приходит и в бота: под чеком кнопки «Открыть доступ» и «Отклонить».</p>
+{% for o in orders %}
+<div class="as-order">
+  <a href="/store/receipt/{{ o.id }}" target="_blank" rel="noopener">
+    {% if o.is_pdf %}<span class="as-pdf">📄</span>{% elif o.receipt_path %}<img src="/store/receipt/{{ o.id }}" alt="Чек №{{ o.id }}" loading="lazy">{% else %}<span class="as-pdf">—</span>{% endif %}
+  </a>
+  <div>
+    <b>№{{ o.id }} · {{ o.course_title }}</b> <span class="muted">· {{ o.status_label }}</span>
+    <div>{% if o.lesson_id %}🎯 <b>Один урок:</b> «{{ o.lesson_title }}»{% else %}📦 <b>Весь курс</b>{% endif %}</div>
+    <div>{{ o.amount_label }} · доступ {{ o.access_label }}</div>
+    <div class="muted as-small">{{ o.buyer_name }}, {{ o.buyer_phone }} · {{ o.created_label }}</div>
+    {% if o.buyer_note %}<div class="as-small">💬 {{ o.buyer_note }}</div>{% endif %}
+    {% if o.status == 'approved' %}<div class="as-small">Открыт {{ o.decided_label }}, срок: {{ o.until_label }}{% if o.premium_label %} · 💎 Premium {{ o.premium_label }}{% endif %}{% if o.extra_titles %} · ➕ {{ o.extra_titles | join(', ') }}{% endif %}</div>{% endif %}
+    {% if o.status == 'rejected' %}<div class="as-small">Причина: {{ o.admin_note }}</div>{% endif %}
+    {% if o.status == 'pending' %}
+    <form method="post" action="/admin/store/orders/{{ o.id }}/approve" class="as-approve">
+      <label><input type="checkbox" name="premium" value="1"> 💎 С Premium ({{ o.access_label }})</label>
+      {% for c in o.extra_cands or [] %}<label><input type="checkbox" name="extra" value="{{ c.id }}"> ➕ {{ c.title }}</label>{% endfor %}
+      <button class="btn btn-primary" type="submit">✅ Дать доступ</button></form>
+    <form method="post" action="/admin/store/orders/{{ o.id }}/reject">
+      <input type="text" name="reason" placeholder="Причина (видит покупатель)" value="Оплата не найдена">
+      <button class="btn btn-danger" type="submit">❌ Отклонить</button></form>
+    {% endif %}
+  </div>
+</div>
+{% else %}
+<p class="muted">Заявок нет.</p>
+{% endfor %}
+
+{% elif tab == 'courses' %}
+<p class="muted as-small">Отметьте предметы, которые продаются на витрине, и укажите цену. «Цена урока» — за один урок отдельно (пусто или 0 — уроки поштучно не продаются). Срок: 0 — навсегда, 30 — месяц, 365 — год; он же у купленного урока.
+  Пробные уроки отмечать не нужно: это уроки без отметки «платный» в «Предметы и уроки».</p>
+<form method="post" action="/admin/store/courses">
+<div style="overflow-x:auto">
+<table class="as-ctable">
+  <tr><th>На витрине</th><th>Предмет</th><th>Цена курса, ₸</th><th>Цена урока, ₸</th><th>Срок, дней</th><th class="as-hide-m">Порядок</th><th class="as-hide-m">Описание на витрине</th></tr>
+  {% for c in courses %}
+  <tr class="{% if c.enabled %}on{% endif %}">
+    <td><input type="hidden" name="sid" value="{{ c.id }}"><input type="checkbox" name="on_{{ c.id }}" value="1" {% if c.enabled %}checked{% endif %}></td>
+    <td><b>{{ c.title }}</b>{% if c.is_copy %} <span class="muted as-small">копия</span>{% endif %}
+      <div class="muted as-small">{{ c.lessons_n }} уроков · 🆓 {{ c.free_n }} пробных{% if c.own_price %} · цена на Smart ENT: {{ c.own_price }}{% endif %}</div></td>
+    <td><input type="number" name="price_{{ c.id }}" value="{{ c.price or '' }}" min="0" step="10" placeholder="0"></td>
+    <td><input type="number" name="lprice_{{ c.id }}" value="{{ c.lesson_price or '' }}" min="0" step="10" placeholder="0 — нет"></td>
+    <td><input type="number" name="days_{{ c.id }}" value="{{ c.access_days }}" min="0" step="1"></td>
+    <td class="as-hide-m"><input type="number" name="order_{{ c.id }}" value="{{ c.sort_order }}" min="0" step="1"></td>
+    <td class="as-hide-m"><textarea name="blurb_{{ c.id }}" rows="1" placeholder="Пусто — описание предмета">{{ c.blurb }}</textarea></td>
+  </tr>
+  {% endfor %}
+</table>
+</div>
+<p><button class="btn btn-primary" type="submit">Сохранить курсы</button></p>
+</form>
+
+{% elif tab == 'buyers' %}
+{% if new_password %}
+<div class="as-pw"><b>Новый пароль для {{ new_password.name }} ({{ new_password.phone }}):</b>
+  <div style="font-size:1.3rem;margin:6px 0"><code>{{ new_password.password }}</code></div>
+  <span class="muted as-small">Показывается один раз. Отправьте его покупателю.</span></div>
+{% endif %}
+<form method="get" action="/admin/store" class="as-top"><input type="hidden" name="tab" value="buyers">
+  <input type="text" name="q" value="{{ q }}" placeholder="Номер телефона или имя"><button class="btn" type="submit">Найти</button></form>
+{% for b in buyers %}
+<div class="as-buyer">
+  <b>{{ b.first_name or 'Без имени' }}</b> · {{ b.phone_label }} <span class="muted as-small">· ID {{ b.tg_id }}</span>
+  <div class="as-small">{% for c in b.courses %}✅ {{ c.title }} ({{ c.label }}){% if not loop.last %}, {% endif %}{% else %}<span class="muted">Курсов нет</span>{% endfor %}</div>
+  {% if b.lessons %}<div class="as-small">🎯 Уроки: {% for l in b.lessons %}«{{ l.title }}» ({{ l.label }}){% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}
+  <form method="post" action="/admin/store/buyers/{{ b.tg_id }}/access">
+    <select name="subject_id">{% for c in courses if c.enabled %}<option value="{{ c.id }}">{{ c.title }}</option>{% endfor %}</select>
+    <input type="number" name="days" placeholder="дней (пусто — как у курса)" min="0" style="width:170px">
+    <button class="btn btn-small" name="action" value="grant" type="submit">Открыть</button>
+    <button class="btn btn-small btn-danger" name="action" value="revoke" type="submit" onclick="return confirm('Закрыть доступ к курсу?')">Закрыть</button>
+  </form>
+  <form method="post" action="/admin/store/buyers/{{ b.tg_id }}/reset" onsubmit="return confirm('Сделать новый пароль?')">
+    <button class="btn btn-small" type="submit">🔑 Новый пароль</button></form>
+</div>
+{% else %}
+<p class="muted">Покупателей не найдено.</p>
+{% endfor %}
+
+{% else %}
+<form method="post" action="/admin/store/settings" class="as-form">
+  <label>Адрес витрины (домен)<input type="text" name="store_host" value="{{ cfg.store_host }}" placeholder="например, smartent-kurs.com"></label>
+  <label>Название<input type="text" name="store_title" value="{{ cfg.store_title }}"></label>
+  <label>Заголовок на главной<input type="text" name="store_tagline" value="{{ cfg.store_tagline }}"></label>
+  <label>Текст под заголовком<textarea name="store_about" rows="3">{{ cfg.store_about }}</textarea></label>
+  <label>Карта Kaspi Gold (16 цифр)<input type="text" name="store_kaspi_card" value="{{ cfg.store_kaspi_card }}" placeholder="4400 4301 1234 5678" inputmode="numeric"></label>
+  <label>Ссылка на оплату Kaspi (необязательно)<input type="text" name="store_kaspi_link" value="{{ cfg.store_kaspi_link }}" placeholder="https://kaspi.kz/pay/..."></label>
+  <p class="muted as-small">Покупатель видит номер карты с кнопкой «Скопировать» и, если указана, кнопку оплаты по ссылке. То же можно поменять в боте: Админ-панель → 🛒 Витрина → 💳 Реквизиты Kaspi.</p>
+  <label>Подсказка на странице оплаты<textarea name="store_pay_note" rows="3">{{ cfg.store_pay_note }}</textarea></label>
+  <label>Менеджер в Telegram (@имя или ссылка t.me)<input type="text" name="store_manager_tg" value="{{ cfg.store_manager_tg }}" placeholder="@manager_ik_kz"></label>
+  <label>Менеджер в WhatsApp (номер или ссылка wa.me)<input type="text" name="store_manager_wa" value="{{ cfg.store_manager_wa }}" placeholder="+7 747 214 71 51"></label>
+  <p class="muted as-small">Кнопка «Написать менеджеру» со значками Telegram и WhatsApp стоит на каждом курсе, на оплате, в конце урока и плавающей кнопкой в углу. Пустое поле — кнопки этого мессенджера нет.</p>
+  <button class="btn btn-primary" type="submit">Сохранить</button>
+</form>
+<div class="as-help">
+  <b>Как подключить адрес витрины</b>
+  <ol class="as-small">
+    <li>Купите домен в зоне <b>.com</b>, .online или .academy (например, smartent-kurs.com). Домен <b>.kz</b> не подходит: по правилам Казахстана он должен вести на сервер в Казахстане, а Railway за рубежом.</li>
+    <li>Railway → сервис бота → Settings → Networking → <b>Custom Domain</b> → впишите домен. Railway покажет запись CNAME.</li>
+    <li>У регистратора домена добавьте эту запись CNAME. Через 10–60 минут адрес заработает.</li>
+    <li>Впишите домен здесь в «Адрес витрины» и сохраните.</li>
+  </ol>
+  <span class="muted as-small">Пока домена нет, витрину можно посмотреть кнопкой «Предпросмотр здесь».</span>
+</div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,16 @@
+<footer class="st-footer">
+  <div class="container st-footer-inner">
+    <div>
+      <div class="st-logo st-logo-small"><span class="st-logo-mark">S</span><span>{{ store.store_title or 'Smart ENT' }}</span></div>
+      <p class="muted">{{ store.store_tagline }}</p>
+    </div>
+    <div class="st-footer-col">
+      <p><b>Оплата</b><br><span class="muted">Перевод на Kaspi, доступ после проверки чека</span></p>
+      {% from "_store_manager.html" import mgr_buttons, mgr_dock with context %}
+      {{ mgr_buttons('', 'st-mgr-foot', 'Написать менеджеру') }}
+      {% if mgr.tg_label or mgr.wa_label %}<p class="muted st-small">{% if mgr.tg_label %}Telegram {{ mgr.tg_label }}{% endif %}{% if mgr.tg_label and mgr.wa_label %} · {% endif %}{% if mgr.wa_label %}WhatsApp {{ mgr.wa_label }}{% endif %}</p>{% endif %}
+    </div>
+  </div>
+</footer>
+{% set _dock_title = (course.title if (course is defined and course) else (store_course.title if (store_course is defined and store_course) else '')) %}
+{{ mgr_dock(_dock_title) }}

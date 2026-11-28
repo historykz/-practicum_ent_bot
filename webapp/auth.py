@@ -308,7 +308,7 @@ async def nav_context(request: web.Request) -> dict:
         site_base = _site_url()
     except Exception:
         site_base = ""
-    return {
+    ctx = {
         "share": share,
         "site_base": site_base,
         "static_v": static_version(),
@@ -319,3 +319,9 @@ async def nav_context(request: web.Request) -> dict:
         "is_admin": is_admin,
         "has_private_tests": has_private_tests,
     }
+    # v104: витрина — своя шапка, свой подвал, без Telegram и нижнего меню Smart ENT
+    from services import store_service as _store
+    if _store.active():
+        from webapp import store as _store_web
+        ctx.update(await _store_web.chrome_context(request, tg_id))
+    return ctx

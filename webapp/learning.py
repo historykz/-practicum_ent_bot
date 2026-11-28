@@ -203,6 +203,10 @@ def _watermark_svg_sync(tg_id: int) -> str:
     if mode == "off" or (mode == "off_site" and not in_app) or (mode == "off_app" and in_app):
         return ""
     username = user.get("username") if user else None
+    if user and user.get("store_user") and user.get("phone"):
+        # Покупатель витрины: в знаке его номер телефона — по снимку экрана видно, чья копия
+        from services import store_service as _store
+        return watermark.build_watermark_data_uri(tg_id, None, watermark.opacity(), label=_store.phone_label(user["phone"]))
     return watermark.build_watermark_data_uri(tg_id, username, watermark.opacity())
 
 
@@ -897,6 +901,53 @@ def lesson_open_for_guest_sync(lesson_id: int) -> bool:
 
 
 def _lesson_detail_sync(lesson_id: int, tg_id: Optional[int]) -> Optional[dict]:
+    """Урок для страницы и для всех его частей (страницы конспекта, задания, видео, тест).
+    На адресе витрины (v104) действует её правило: пробный урок открыт всем, остальные — купившим курс."""
+    from services import store_service as _store
+    if _store.active():
+        return _store.lesson_detail(lesson_id, tg_id)
+    return _lesson_detail_core(lesson_id, tg_id)
+
+
+def _guest_full_fill(base: dict, lesson: dict, subject: dict, lesson_id: int) -> dict:
+    """Бесплатный урок гостю: конспект, задания, видео и тест без сохранения результата."""
+    base.update({"access_state": "full", "guest": True, "free_view": True, "prev_gate": None,
+                 "min_read_min": 0, "read_seconds_left": 0, "pass_percent": subject.get("pass_percent") or 0,
+                 "lesson_images": _lesson_images_sync(sc.orig_lesson_id(lesson_id))})
+    base["test_info"] = None
+    if lesson.get("test_id"):
+        qc = db.fetchone("SELECT COUNT(*) AS c FROM questions WHERE test_id=?", (lesson["test_id"],))["c"]
+        if qc:
+            base["test_info"] = {"test_id": lesson["test_id"], "questions_count": qc, "attempts_used": 0,
+                                 "attempts_limit": 0, "attempts_left": None, "blocked": False, "guest": True}
+    return base
+
+
+def lesson_guest_full_sync(lesson_id: int) -> Optional[dict]:
+    """Витрина: пробный урок гостю целиком, в каком бы режиме ни был предмет на Smart ENT.
+    Что урок пробный, решает витрина (store_service.lesson_detail), здесь только сборка страницы."""
+    from services import platforms as _pf
+    raw = db.fetchone("SELECT * FROM lessons WHERE id=?", (lesson_id,))
+    if not raw or raw["status"] != "open":
+        return None
+    section = db.fetchone("SELECT * FROM sections WHERE id=?", (raw["section_id"],))
+    subject = db.fetchone("SELECT * FROM subjects WHERE id=? AND status='active'", (section["subject_id"],)) if section else None
+    if not subject:
+        return None
+    subject = dict(subject)
+    subject["mode"] = sc.subject_mode(subject)
+    lesson = sc.resolve_lesson(raw)
+    lesson["url_id"] = lesson_id
+    base = {"lesson": lesson, "section": dict(section), "subject": subject}
+    base.update(_paywall_context_sync())
+    if not _pf.ok(raw["platforms"] if "platforms" in raw.keys() else "all"):
+        base["access_state"] = "wrong_platform"
+        base["platform_msg"] = _pf.why(raw["platforms"])
+        return base
+    return _guest_full_fill(base, lesson, subject, lesson_id)
+
+
+def _lesson_detail_core(lesson_id: int, tg_id: Optional[int]) -> Optional[dict]:
     raw = db.fetchone("SELECT * FROM lessons WHERE id=?", (lesson_id,))
     if not raw or raw["status"] != "open":
         return None
@@ -925,16 +976,7 @@ def _lesson_detail_sync(lesson_id: int, tg_id: Optional[int]) -> Optional[dict]:
         # v98: бесплатный урок открытого предмета гость смотрит прямо на сайте:
         # конспект, задания, видео и тест (без сохранения результата). Учёт
         # просмотров и прогресса — только у вошедших, поэтому здесь его нет.
-        base.update({"access_state": "full", "guest": True, "free_view": True, "prev_gate": None,
-                     "min_read_min": 0, "read_seconds_left": 0, "pass_percent": subject.get("pass_percent") or 0,
-                     "lesson_images": _lesson_images_sync(sc.orig_lesson_id(lesson_id))})
-        base["test_info"] = None
-        if lesson.get("test_id"):
-            qc = db.fetchone("SELECT COUNT(*) AS c FROM questions WHERE test_id=?", (lesson["test_id"],))["c"]
-            if qc:
-                base["test_info"] = {"test_id": lesson["test_id"], "questions_count": qc, "attempts_used": 0,
-                                     "attempts_limit": 0, "attempts_left": None, "blocked": False, "guest": True}
-        return base
+        return _guest_full_fill(base, lesson, subject, lesson_id)
 
     if tg_id is None:
         # Гостю на сайте вход не нужен: конспект он открывает в Telegram,
@@ -1103,19 +1145,30 @@ async def learn_lesson(request: web.Request) -> web.Response:
     if is_z and is_z["is_zachet"]:
         raise web.HTTPFound(f"/learn/lesson/{lesson_id}/zachet")
     data = await asyncio.to_thread(_lesson_detail_sync, lesson_id, tg_id)
+    from services import store_service as _store
+    in_store = _store.active()
     if data is None:
+        if in_store:
+            raise web.HTTPFound("/")
         raise web.HTTPNotFound(text="Урок не найден")
+    if in_store and data["access_state"] not in ("full", "wrong_platform"):
+        # Витрина: закрытый урок — на страницу курса, к кнопке покупки
+        raise web.HTTPFound(f"/course/{data.get('store_course_id') or data['subject']['id']}?locked={lesson_id}#buy")
     if data["access_state"] == "need_start":
         # Сначала «Начать обучение» на странице предмета — там же и подсказка
         raise web.HTTPFound(f"/learn/{data['subject']['id']}?start=required#start")
-    sub_page = await _check_subject_subscription(
-        request, data["subject"]["id"], tg_id)
-    if sub_page is not None:
-        return sub_page
+    if not in_store:            # на витрине нет Telegram — и обязательной подписки на каналы тоже
+        sub_page = await _check_subject_subscription(
+            request, data["subject"]["id"], tg_id)
+        if sub_page is not None:
+            return sub_page
     data.update(await auth.nav_context(request))
     data["error"] = request.query.get("error")
     _raw_l = data.get("lesson") or {}
-    if _raw_l.get("share_enabled") is None or _raw_l.get("share_enabled"):
+    if in_store:
+        # «Поделиться уроком» ведёт на Smart ENT — на витрине кнопки нет; внизу урока — курс и его цена
+        data["store_course"] = await asyncio.to_thread(_store.course_info, data.get("store_course_id") or data["subject"]["id"])
+    elif _raw_l.get("share_enabled") is None or _raw_l.get("share_enabled"):
         data["share_lesson"] = {"id": lesson_id, "title": _raw_l.get("title") or "", "free": bool(data.get("free_view"))}
     if data["access_state"] in ("need_payment", "need_subject_access"):
         from services import unit_sales as _us
@@ -1541,7 +1594,8 @@ def _start_attempt_sync(lesson_id: int, tg_id: int, restart: bool = False) -> Op
 
 async def learn_test_start(request: web.Request) -> web.Response:
     lesson_id = int(request.match_info["lesson_id"])
-    if await auth.get_logged_in_tg_id(request) is None:
+    # store_guest — витрина: пробный урок у того, кто курс не купил, проходится как у гостя
+    if request.get("store_guest") or await auth.get_logged_in_tg_id(request) is None:
         # Гость: тест бесплатного урока без входа (результат не сохраняется)
         data = await asyncio.to_thread(_guest_test_sync, lesson_id)
         if data is None:

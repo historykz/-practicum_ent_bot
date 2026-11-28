@@ -25,9 +25,11 @@ def opacity() -> float:
     return max(0.03, min(v, 0.30))
 
 
-def build_watermark_data_uri(tg_id: int, username: str = None, alpha: float = None) -> str:
+def build_watermark_data_uri(tg_id: int, username: str = None, alpha: float = None, label: str = None) -> str:
     label_parts = []
-    if username:
+    if label:                      # v104: покупатель витрины — номер телефона
+        label_parts.append(label)
+    elif username:
         label_parts.append(f"@{username}")
     label_parts.append(f"ID:{tg_id}")
     stamp = datetime.now(ALMATY).strftime("%d.%m.%Y %H:%M")

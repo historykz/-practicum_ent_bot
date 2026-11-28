@@ -562,7 +562,9 @@ _lesson_ok_cache: dict = {}          # (tg_id, lesson_id) -> (открыт ли 
 
 
 def _lesson_open_sync(tg_id: int, lesson_id: int) -> bool:
-    key, now = (tg_id, lesson_id), time.time()
+    # Витрина решает доступ по-своему: её ответы не должны смешиваться с ответами Smart ENT
+    from services import store_service as _store
+    key, now = (tg_id, lesson_id, _store.active()), time.time()
     hit = _lesson_ok_cache.get(key)
     if hit and now - hit[1] < 60:
         return hit[0]
@@ -594,7 +596,10 @@ def task_access_sync(task: dict, tg_id: int, lesson_id) -> bool:
     if not _pf.ok(task.get("platforms")):
         return False                       # задание открыто только на другой платформе
     if it.only_in_lesson(task):
-        if it.viewer_state(task, tg_id) != "ok":
+        from services import store_service as _store
+        # Витрина (v104): вместо Premium — оплата этого урока (курс или сам урок)
+        prem = _store.paid_for_lesson(_int(lesson_id), tg_id) if _store.active() else None
+        if it.viewer_state(task, tg_id, prem) != "ok":
             return False
     elif (task.get("visibility") or "all") == "all" and tg_id:
         return True                        # гостю задания открываются только внутри бесплатного урока

@@ -3448,6 +3448,77 @@ def init_db() -> None:
                 cur.execute(_sql)
             except Exception:
                 pass
+        # --- v104: витрина — отдельный сайт со своим адресом, покупка курса по чеку Kaspi ---
+        # Курсы витрины — это предметы Smart ENT: уроки, видео и отметки «бесплатно»
+        # берутся оттуда же. Покупка = обычный доступ к предмету (subject_access).
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS store_courses (
+                subject_id INTEGER PRIMARY KEY,
+                enabled INTEGER DEFAULT 1,
+                price INTEGER DEFAULT 0,          -- тенге
+                access_days INTEGER DEFAULT 0,    -- 0 = навсегда
+                blurb TEXT DEFAULT '',            -- описание на витрине (пусто — описание предмета)
+                sort_order INTEGER DEFAULT 0,
+                updated_at TEXT
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS store_orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_tg_id INTEGER NOT NULL,
+                subject_id INTEGER NOT NULL,
+                amount INTEGER DEFAULT 0,
+                access_days INTEGER DEFAULT 0,
+                status TEXT DEFAULT 'pending',    -- pending | approved | rejected | cancelled
+                receipt_path TEXT,
+                receipt_name TEXT,
+                receipt_type TEXT,
+                buyer_note TEXT DEFAULT '',
+                admin_note TEXT DEFAULT '',
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                decided_at TEXT,
+                decided_by INTEGER,
+                access_until TEXT
+            )
+        """)
+        for _sql in (
+            "CREATE INDEX IF NOT EXISTS idx_store_orders_status ON store_orders(status, id)",
+            "CREATE INDEX IF NOT EXISTS idx_store_orders_user ON store_orders(user_tg_id)",
+            "ALTER TABLE users ADD COLUMN store_user INTEGER DEFAULT 0",
+            # покупка одного урока: цена урока у курса и урок в заявке (пусто — весь курс)
+            "ALTER TABLE store_courses ADD COLUMN lesson_price INTEGER DEFAULT 0",
+            "ALTER TABLE store_orders ADD COLUMN lesson_id INTEGER",
+            # что выдал админ вместе с покупкой: Premium (срок в днях, 0 — навсегда) и доп. предметы (id через запятую)
+            "ALTER TABLE store_orders ADD COLUMN grant_premium TEXT",
+            "ALTER TABLE store_orders ADD COLUMN grant_extra TEXT",
+        ):
+            try:
+                cur.execute(_sql)
+            except Exception:
+                pass
+        try:
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_users_store_phone ON users(phone) WHERE store_user=1")
+        except Exception:
+            pass
+        # Цена урока по уровням: предмет (store_courses.lesson_price) → раздел → урок.
+        # price NULL — берётся с уровня выше; 0 — отдельно не продаётся. hidden — не показывать на витрине.
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS store_section_cfg (
+                section_id INTEGER PRIMARY KEY,
+                price INTEGER,
+                hidden INTEGER DEFAULT 0,
+                updated_at TEXT
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS store_lesson_cfg (
+                lesson_id INTEGER PRIMARY KEY,
+                price INTEGER,
+                hidden INTEGER DEFAULT 0,
+                updated_at TEXT
+            )
+        """)
+
         # «Копия изменена» — триггеры: ловят любую правку (сайт, бот, импорт)
         # без правок в каждом обработчике. Создаются последними, после всех ALTER.
         try:

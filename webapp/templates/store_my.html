@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}Мои курсы — {{ store.store_title or 'Smart ENT' }}{% endblock %}
+{% block page_title %}Мои курсы{% endblock %}
+{% block content %}
+{% from "_store_manager.html" import mgr_buttons with context %}
+<h1>Мои курсы</h1>
+<p class="muted">{{ store_user.display if store_user else '' }}{% if store_user and store_user.phone_label %} · {{ store_user.phone_label }}{% endif %}</p>
+{% if my_premium %}<div class="st-alert st-alert-ok">💎 У вас Premium {{ my_premium.label }}: открыты курсы по подписке и задания Premium.</div>{% endif %}
+{% if sent %}<div class="st-alert st-alert-ok">✅ Чек отправлен (заявка №{{ sent }}). Мы проверим оплату и откроем курс. Обновите эту страницу позже.</div>{% endif %}
+
+{% if mine %}
+<div class="st-mine">
+  {% for c in mine %}
+  <div class="st-mine-card">
+    <div>
+      <h3>{{ c.title }}</h3>
+      <p class="muted">Доступ {{ c.label }}{% if c.info %} · {{ plural(c.info.lessons_total, "урок", "урока", "уроков") }}{% endif %}</p>
+    </div>
+    <div class="st-card-btns">
+      {% if c.first_lesson %}<a class="btn btn-primary" href="/learn/lesson/{{ c.first_lesson }}">Начать</a>{% endif %}
+      <a class="btn" href="/course/{{ c.id }}">Все уроки</a>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{% if my_lessons %}
+<h2 class="st-h2">Купленные уроки</h2>
+<div class="st-mine">
+  {% for l in my_lessons %}
+  <div class="st-mine-card">
+    <div><h3>{{ l.title }}</h3><p class="muted">Курс «{{ l.course_title }}» · доступ {{ l.label }}</p></div>
+    <div class="st-card-btns"><a class="btn btn-primary" href="/learn/lesson/{{ l.id }}">Открыть урок</a>
+      <a class="btn" href="/course/{{ l.course_id }}#program">Программа курса</a></div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{% if not mine and not my_lessons %}
+<div class="st-empty">
+  <p>Купленных курсов и уроков пока нет.</p>
+  <a class="btn btn-primary" href="/#courses">Выбрать курс</a>
+</div>
+{% endif %}
+
+{% if orders %}
+<h2 class="st-h2">Заявки на оплату</h2>
+<div class="st-orders">
+  {% for o in orders %}
+  <div class="st-order st-order-{{ o.status }}">
+    <div>
+      <b>№{{ o.id }} · {{ o.course_title }}</b>
+      <div class="st-small">{% if o.lesson_id %}🎯 Один урок: «{{ o.lesson_title }}»{% else %}📦 Весь курс{% endif %}</div>
+      <div class="muted">{{ o.amount_label }} · {{ o.created_label }}</div>
+      {% if o.status == 'rejected' and o.admin_note %}<div class="st-small">Причина: {{ o.admin_note }}</div>{% endif %}
+    </div>
+    <div class="st-order-side">
+      <span class="st-status">{{ o.status_label }}</span>
+      {% if o.status == 'pending' %}
+        <form method="post" action="/my/orders/{{ o.id }}/cancel" onsubmit="return confirm('Отменить заявку?')"><button class="btn btn-small" type="submit">Отменить</button></form>
+      {% elif o.status == 'rejected' %}
+        <a class="btn btn-small" href="/buy/{{ o.subject_id }}{% if o.lesson_id %}?lesson={{ o.lesson_id }}{% endif %}">Отправить чек заново</a>
+      {% endif %}
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{{ mgr_buttons('', 'st-mgr-box', '💬 Вопросы по оплате или доступу? Напишите менеджеру') }}
+{% endblock %}
