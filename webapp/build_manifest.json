@@ -1,7 +1,7 @@
 {
 "files": {
 "config.py": "ee886cf816fb40ab76a9f67e6273fddd2af1040e37030efb330a0ef522e8862c",
-"database.py": "a25ce88fcb196f81bbfdb2737b5724410d76a989bcc863926c40b8d60b35e4fc",
+"database.py": "ddb7caba11b9ad40f72ad1064e2f75efd3d7edffb900bd362e0c1359fd46f31d",
 "filters.py": "b7582137787ce01f2b02522b8d6e710e4acc99236b0d334707c3020f32a545d0",
 "handlers/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
 "handlers/account_bot.py": "a7e82e5dba3692cfe4a1b921095bc31f8b9387349990c25877de4f937854092b",
@@ -45,7 +45,7 @@
 "handlers/restore.py": "da280460be6d7f50ad7bc9429034a29daba884a4636e92556114b2e556642340",
 "handlers/rewards_admin.py": "f16465bd6f3c644ae5c6ba17f01f4d27a0aad3562b3c01c2174dbe2153178d15",
 "handlers/site_bg_admin.py": "8181ca31c903453f7c27aca590bfbced40afda5850bd28c76e1e045e9a6a6b53",
-"handlers/store_admin.py": "e2c0b85fa3d113c974a925273e374c2f9c716bf6adfed5c74b01181ac6006b72",
+"handlers/store_admin.py": "df679f36bd1e74d04fb4884c023b698ee73254857c878894d8ad615aa67dee64",
 "handlers/study_admin.py": "3367f3e3400ee1f86c38b0641dd2c3ed437c2b89dba1e2e0b459eedc7df35524",
 "handlers/sub_gate.py": "c8512ffd0603306c657491ca033d6fcb585d4f33cb947ea0c446a47a9edb9a4c",
 "handlers/subject_promo.py": "430307e750927af5e84586cc009eabb168ed6164eea4c82721270c725c211c2d",
@@ -120,7 +120,7 @@
 "services/stats_service.py": "deaf438ad1d4db6df4872f430a75dc14e7377f58b130fbeb1495942f817482b5",
 "services/stop_override_service.py": "ce130d3689221a6a2b061ff7ebe4eb77e57bf8ec9cc4954ef8bb56ad4cef0b2a",
 "services/storage_info.py": "6f40ec87fb324943e605e0fedb36ae53b5cc70711245e78d38042de7f717e25c",
-"services/store_service.py": "3125f4dd1b8c12c46194980098a1b0382d32501d9cdec655ce3e5c65c7373038",
+"services/store_service.py": "799d729769c067e5460716a3f6cf1839622e8b804177f7010a1c4d4a9b46b806",
 "services/study_accounts.py": "8ce1b7dd816b0febf092920bc1433319476e5abb45cf1e7fee7eafba540a8c77",
 "services/study_reminders.py": "5f9d9427af1b531702cd0d05d02ad0170544486bd62ca38490b78da36eb359bf",
 "services/study_settings.py": "fea0f146f256406ed0dcb6f2a237ae067f6a8d65ee870bfd5df25a2cbee40448",
@@ -177,7 +177,7 @@
 "webapp/shortcuts.py": "65371603e94bbe659c76a9cf5c62b109d3bf50ae8b4e9c505b6c7ffe5813e046",
 "webapp/site_bg_web.py": "a6b59a5366de0e510b65ee92d088a6d48276fe5c2d9e08db0ad2c9965c8fe509",
 "webapp/static/og.png": "75d0461bff5a73250538af58ab039251300591399d8be0db3203b4f4519a238f",
-"webapp/static/store.css": "2a4379f3a0d7d23c760b15559a3760b5c027a19106736adba67902443d9b0ef5",
+"webapp/static/store.css": "8a684be75e1e4d4bebd087bd0cb29eceb0c388650574fa646b1fead47ecd452b",
 "webapp/static/style.css": "af3acff872750c57233e7a238ce297a883856eaa5a1ad7417339f7558351d88f",
 "webapp/static/vendor/codemirror/LICENSE.txt": "2e954d80b633ec3d051e3dceb7b34a2fdc3703bcb0fb39e944ddfd6ef0f871bf",
 "webapp/static/vendor/codemirror/addon/edit/closebrackets.min.js": "df4a87dd3b175b509468755b74d06f0e82ff56f213f341f776c26ff0f0d27b37",
@@ -190,7 +190,7 @@
 "webapp/static/vendor/codemirror/mode/javascript/javascript.min.js": "99b46f351b4b1ce8a14cdf04fe4235ecb429b5b7b986867034a7dc195a710a58",
 "webapp/static/vendor/codemirror/mode/xml/xml.min.js": "1403f6fc04264c38e933891710636ed07761898aa764de95a39a832d433cbe66",
 "webapp/storage_web.py": "70b0476f87c1458f8a2567f43890bdaf537b62a29d51e6b9cc15b46e67801136",
-"webapp/store.py": "fcee66cf246d8599a55c1724861ca46a2e4c3d96daf1244b786b9c07b6a546bf",
+"webapp/store.py": "6823b6b2858040fd08b1c9508c75f8ef080917779f564e85678a93f40290e91c",
 "webapp/templates/_ent_countdown.html": "123ce6e7087b080419d874bf6fef0451f975777d28daa7c81c81ff565c7fb579",
 "webapp/templates/_favorites.html": "2e1df2291e3c746a4be9ed10a752f41bbd1116ea7d6ba52d4f4c515db63506dc",
 "webapp/templates/_interactive_embed.html": "9a1357b0e55f129f7eb8f8ba35a6636ef6248cf041a464823bbd2423661539e3",
@@ -238,7 +238,7 @@
 "webapp/templates/admin_security.html": "a82d241a8c17240ee955a58693ddf509691ab6ca020e5b009cb751c7e1253136",
 "webapp/templates/admin_stats.html": "0d3c8c0eef7ddf1d21b55b09bc4aa20c368538f26d69793e81fbe9807dad7fec",
 "webapp/templates/admin_storage.html": "fa7bed89f5a17a5a2bf30b11c26ee4266ff5bc91f8552ef562ea2ed663bd3983",
-"webapp/templates/admin_store.html": "f8a7f372e8e40b4e2dd8f3e0c0baa2d811a524967c5309f31e035e70a66be879",
+"webapp/templates/admin_store.html": "29d829f3703ed9404ba4a3abbf0d3a76c8a7dcdfc55827fb60cb3abf8b2b4617",
 "webapp/templates/admin_test_edit.html": "16b0b7ddeb6ba6a238e2833f42cddc8d64b36ba7f2fe70db1ad7ce76c39e68b0",
 "webapp/templates/admin_test_results.html": "96aeac25c84fecce1acdd8e2e9fe0df087d4a8b861fa72d7ef0ea26e9c06c701",
 "webapp/templates/admin_tests.html": "990bd3a39b99fbf82ae40aa4999b8cda6544a6d88f9e801da697326121e31a50",
@@ -296,8 +296,8 @@
 "webapp/templates/pub_landing.html": "359b68073bbf6203b8e373bd6d115d66b2f861aaa722b920f4c709d1f07c866b",
 "webapp/templates/store_auth.html": "c2beb22796a7d9f77044815ae710b7593ba4a49b65b112895f8549b42a9b48d7",
 "webapp/templates/store_buy.html": "476f3e0b850f2867f6fa51cdc9a81dfcefa3fd70aefe827351a6e776c6790c4e",
-"webapp/templates/store_course.html": "dc5f076e1717863edbfafbd10792a2f3c390abc394c10b699ced81f7ca5e61e7",
-"webapp/templates/store_home.html": "19b82a10c9cb5a60fa14b455cc3a9e3f33401d16da4ed3980803ef2b6a6f0442",
+"webapp/templates/store_course.html": "832d30971cd4027cc28619415ab019599359cc2d570b533670368115307b96bd",
+"webapp/templates/store_home.html": "bd1b47429df9d01d437676e25087f37fe3452a45434ab6f23e5ac381b90d5dee",
 "webapp/templates/store_my.html": "03ec5e54d70574bc1b8f742ef5bc5065d41855288975ca71a3ed4bce39db4665",
 "webapp/templates/study.html": "f642134a58002770ada98272a81f8910ab215c932eb05d0fe35b90f35ddb615e",
 "webapp/templates/subject_subscribe.html": "69b1ea41f17f7f5ead8f462e07403f82d1391e4a9d6450a7980b46cecaedb732",
@@ -312,5 +312,5 @@
 "webapp/watermark.py": "cec6ec6f5511aec48dc69a570de6a533030feae1fb3cd13c51d96cbad0aa9049",
 "webapp/zachet.py": "478c2c102519599c92a3533e3a35ac896a5fae6837fefa2c2da1447b3ad0e56d"
 },
-"version": "v106"
+"version": "v107"
 }

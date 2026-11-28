@@ -2,10 +2,12 @@
 {% block title %}{{ store.store_title or 'Smart ENT' }} — курсы подготовки к ЕНТ{% endblock %}
 {% block page_title %}{{ store.store_title or 'Smart ENT' }}{% endblock %}
 {% block og_title %}{{ store.store_title or 'Smart ENT' }} — курсы подготовки к ЕНТ{% endblock %}
-{% block og_description %}{{ store.store_tagline }}. Пробные уроки бесплатно.{% endblock %}
+{% block og_description %}{{ store.store_tagline }}.{% if courses | sum(attribute='trial_count') %} Пробные уроки бесплатно.{% endif %}{% endblock %}
 {% block content %}
 {% from "_store_manager.html" import mgr_buttons with context %}
 {% set first_trial = (courses | selectattr('first_trial') | list | first) %}
+{% set show_n = store.store_show_counts == '1' %}
+{% set _tc = courses | sum(attribute='trial_count') %}
 <section class="st-hero">
   <p class="st-eyebrow">Подготовка к ЕНТ онлайн</p>
   <h1>{{ store.store_tagline }}</h1>
@@ -17,7 +19,7 @@
   <div class="st-stats">
     <div><b>{{ courses | length }}</b><span>{{ plural(courses | length, "курс", "курса", "курсов").split(" ",1)[1] }}</span></div>
     {% set _lt = courses | sum(attribute='lessons_total') %}<div><b>{{ _lt }}</b><span>{{ plural(_lt, "урок", "урока", "уроков").split(" ",1)[1] }}</span></div>
-    {% set _tc = courses | sum(attribute='trial_count') %}<div><b>{{ _tc }}</b><span>{{ plural(_tc, "пробный", "пробных", "пробных").split(" ",1)[1] }} бесплатно</span></div>
+    {% if _tc %}<div><b>{{ _tc }}</b><span>{{ plural(_tc, "пробный", "пробных", "пробных").split(" ",1)[1] }} бесплатно</span></div>{% endif %}
   </div>
 </section>
 
@@ -30,9 +32,8 @@
     {% for c in courses %}
     {% set t = c.title | lower %}
     <article class="st-card">
-      <a class="st-cover{% if not c.cover_url %} st-cover-{{ loop.index0 % 4 }}{% endif %}" href="/course/{{ c.id }}"
-         {% if c.cover_url %}style="background-image:url('{{ c.cover_url }}')"{% endif %}>
-        {% if not c.cover_url %}<span class="st-cover-emoji">{% if 'хими' in t %}⚗️{% elif 'математ' in t %}📐{% elif 'конспект' in t %}📘{% elif 'истори' in t %}📜{% else %}🎓{% endif %}</span>{% endif %}
+      <a class="st-cover{% if not c.cover_url %} st-cover-{{ loop.index0 % 4 }}{% endif %}" href="/course/{{ c.id }}">
+        {% if c.cover_url %}<img class="st-cover-img" src="{{ c.cover_url }}" alt="{{ c.title }}" loading="lazy" decoding="async">{% else %}<span class="st-cover-emoji">{% if 'хими' in t %}⚗️{% elif 'математ' in t %}📐{% elif 'конспект' in t %}📘{% elif 'истори' in t %}📜{% else %}🎓{% endif %}</span>{% endif %}
         {% if c.trial_count %}<span class="st-badge st-badge-free st-cover-badge">🆓 {{ plural(c.trial_count, "пробный", "пробных", "пробных") }}</span>{% endif %}
       </a>
       <div class="st-card-body">
@@ -41,8 +42,8 @@
         <div class="st-chips">
           <span>📚 {{ plural(c.lessons_total, "урок", "урока", "уроков") }}</span>
           {% if c.lesson_buyable %}<span>🎯 урок отдельно {% if c.lesson_price_from %}от {% endif %}{{ c.lesson_price_label }}</span>{% endif %}
-          {% if c.video_count %}<span>🎬 {{ c.video_count }} с видео</span>{% endif %}
-          {% if c.test_count %}<span>📝 {{ c.test_count }} с тестами</span>{% endif %}
+          {% if show_n and c.video_count %}<span>🎬 {{ c.video_count }} с видео</span>{% endif %}
+          {% if show_n and c.test_count %}<span>📝 {{ c.test_count }} с тестами</span>{% endif %}
         </div>
         <div class="st-card-foot">
           {% if c.access %}
@@ -67,7 +68,7 @@
 <section class="st-section">
   <h2 class="st-h2">Как купить курс</h2>
   <ol class="st-steps">
-    <li><b>Попробуйте бесплатно</b><span class="muted">Пробные уроки открыты сразу: конспект, видео, задания и тест.</span></li>
+    {% if _tc %}<li><b>Попробуйте бесплатно</b><span class="muted">Пробные уроки открыты сразу: конспект, видео, задания и тест.</span></li>{% endif %}
     <li><b>Оплатите через Kaspi</b><span class="muted">Весь курс или один нужный урок. Зарегистрируйтесь по номеру телефона, переведите сумму и прикрепите чек.</span></li>
     <li><b>Учитесь</b><span class="muted">Как только мы проверим оплату, все уроки курса откроются в «Мои курсы».</span></li>
   </ol>

@@ -77,6 +77,9 @@ async def store_middleware(request: web.Request, handler):
             fh = st.normalize_host(request.headers.get("X-Forwarded-Host") or "")
             if fh:
                 request["store_public_host"] = fh
+                # v107: адрес витрины не вписан — запоминаем адрес передатчика сам (ссылки в боте и письмах)
+                if not await asyncio.to_thread(st.store_host):
+                    await asyncio.to_thread(st.save_settings, {"store_host": fh})
     preview = False
     if not host_on:
         p = request.path
@@ -499,6 +502,14 @@ async def admin_buyer_access(request: web.Request) -> web.Response:
     raise web.HTTPFound(f"/admin/store?tab=buyers&q={user.get('phone') or ''}&message={msg}")
 
 
+async def store_photo(request: web.Request) -> web.Response:
+    """Фото курса или раздела витрины (v107). Открыто всем: это обложки на витрине."""
+    path = await asyncio.to_thread(st.photo_file, request.match_info["name"])
+    if not path:
+        raise web.HTTPNotFound()
+    return web.FileResponse(path, headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+
 async def admin_preview(request: web.Request) -> web.Response:
     await _admin(request)
     session = await get_session(request)
@@ -529,3 +540,4 @@ def register_routes(app: web.Application) -> None:
     app.router.add_post("/admin/store/buyers/{tg_id:-?\\d+}/reset", admin_buyer_reset)
     app.router.add_post("/admin/store/buyers/{tg_id:-?\\d+}/access", admin_buyer_access)
     app.router.add_get("/admin/store/preview", admin_preview)
+    app.router.add_get("/store/img/{name}", store_photo)
