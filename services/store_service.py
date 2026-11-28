@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import secrets
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
@@ -56,6 +57,8 @@ DEFAULTS = {
     # «Написать менеджеру» — кнопки на всех курсах и плавающая кнопка в углу
     "store_manager_tg": "@manager_ik_kz",
     "store_manager_wa": "https://wa.me/77472147151?s=p",
+    # v107: сколько в курсе видео и тестов (и значки у уроков). Пусто — не показываем, «1» — показываем
+    "store_show_counts": "",
 }
 RECEIPT_MAX_BYTES = 10 * 1024 * 1024
 RECEIPT_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
@@ -276,7 +279,9 @@ def _lesson_rows(subject_id: int, tg_id: Optional[int] = None, with_hidden: bool
             les = sc.resolve_lesson(dict(raw))
             les["url_id"] = raw["id"]
             les["n"] = n
-            les["trial"] = not raw.get("is_paid") and not les.get("is_paid")
+            les["smart_free"] = _smart_free(raw, les)
+            les["trial"] = is_trial(les["smart_free"], course, lc)
+            les["trial_own"] = (lc or {}).get("trial") is not None   # своя отметка на витрине
             les["has_video"] = bool(les.get("video_url") or les.get("youtube_id") or les.get("video_file_id"))
             les["has_test"] = bool(les.get("test_id"))
             les["bought"] = sc.orig_lesson_id(raw["id"]) in mine
@@ -289,7 +294,8 @@ def _lesson_rows(subject_id: int, tg_id: Optional[int] = None, with_hidden: bool
             lessons.append(les)
         sec_price, sec_src = effective_price(course, sc_row, None)
         out.append({"id": sec["id"], "title": sec["title"], "lessons": lessons, "hidden": sec_hidden,
-                    "price": sec_price, "price_src": sec_src, "own_price": (sc_row or {}).get("price")})
+                    "price": sec_price, "price_src": sec_src, "own_price": (sc_row or {}).get("price"),
+                    "photo_url": _photo_url((sc_row or {}).get("photo"))})
     return out
 
 
@@ -315,6 +321,135 @@ def effective_price(course: Optional[dict], sec: Optional[dict], les: Optional[d
 
 
 PRICE_SRC = {"lesson": "своя цена урока", "section": "цена раздела", "course": "цена предмета"}
+
+
+def is_trial(smart_free: bool, course: Optional[dict], lc: Optional[dict]) -> bool:
+    """Пробный (бесплатный) ли урок на витрине (v107). Своя отметка урока на витрине важнее всего;
+    иначе «все уроки платные» у курса; иначе как на Smart ENT (урок без отметки «платный»).
+    Smart ENT от этих отметок не меняется."""
+    ov = (lc or {}).get("trial")
+    if ov is not None:
+        return bool(ov)
+    if (course or {}).get("no_free"):
+        return False
+    return bool(smart_free)
+
+
+def _smart_free(raw: dict, les: dict) -> bool:
+    return not raw.get("is_paid") and not les.get("is_paid")
+
+
+def lesson_trial(lesson_id: int) -> Optional[bool]:
+    """Пробный ли урок на витрине; None — урока нет или он не на витрине."""
+    from webapp import shortcuts as sc
+    raw = db.fetchone("SELECT * FROM lessons WHERE id=?", (int(lesson_id),))
+    if not raw:
+        return None
+    sec = db.fetchone("SELECT subject_id FROM sections WHERE id=?", (raw["section_id"],))
+    course_id = in_store(sec["subject_id"]) if sec else None
+    if not course_id:
+        return None
+    lc = db.fetchone("SELECT * FROM store_lesson_cfg WHERE lesson_id=?", (int(lesson_id),))
+    return is_trial(_smart_free(raw, sc.resolve_lesson(dict(raw))), course_row(course_id), lc)
+
+
+def set_lesson_trial(lesson_id: int, value: Optional[bool]) -> None:
+    """Пробный на витрине: True — да, False — платный, None — как на Smart ENT."""
+    _cfg_upsert("store_lesson_cfg", "lesson_id", lesson_id, trial=None if value is None else (1 if value else 0))
+
+
+def set_no_free(subject_id: int, on: bool) -> int:
+    """«Все уроки платные» у курса (только витрина). Свои отметки уроков курса сбрасываются:
+    после «все платные» пробных нет совсем, после «как на Smart ENT» — ровно как там.
+    Возвращает, сколько пробных стало на витрине у этого курса."""
+    set_course_field(subject_id, "no_free", bool(on))
+    db.execute("UPDATE store_lesson_cfg SET trial=NULL WHERE lesson_id IN (SELECT l.id FROM lessons l "
+               "JOIN sections s ON s.id=l.section_id WHERE s.subject_id=?)", (int(subject_id),))
+    return sum(1 for s in _lesson_rows(subject_id) for l in s["lessons"] if l["trial"])
+
+
+def set_no_free_all(on: bool) -> int:
+    """То же для всех курсов витрины. Возвращает, сколько курсов затронуто."""
+    ids = store_subject_ids(enabled_only=False)
+    for sid in ids:
+        set_no_free(sid, on)
+    return len(ids)
+
+
+def show_counts() -> bool:
+    return setting("store_show_counts") == "1"
+
+
+# ===================== фото курсов и разделов (v107) =====================
+# Курс: картинка карточки и шапки курса, 2 к 1 (1200×600). Раздел: полоса над темами, 3 к 1 (1200×400).
+PHOTO_SIZE = {"c": (1200, 600), "s": (1200, 400)}
+PHOTO_MAX_BYTES = 8 * 1024 * 1024
+
+
+def _photo_dir() -> Path:
+    p = Path(config.DB_PATH).resolve().parent / "uploads" / "store_img"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def photo_file(name: str) -> Optional[Path]:
+    if not re.fullmatch(r"[cs]_\d+_\d+\.(jpg|png|webp)", name or ""):
+        return None
+    p = _photo_dir() / name
+    return p if p.is_file() else None
+
+
+def _photo_url(name: Optional[str]) -> str:
+    return f"/store/img/{name}" if name else ""
+
+
+def save_photo(kind: str, obj_id: int, data: bytes) -> str:
+    """Сохранить фото курса (kind='c', obj — предмет) или раздела ('s', obj — раздел).
+    Пустая строка — готово, иначе текст ошибки. Старый файл удаляется."""
+    if kind not in PHOTO_SIZE:
+        return "Неизвестно, куда ставить фото."
+    if not data:
+        return "Файл пустой."
+    if len(data) > PHOTO_MAX_BYTES:
+        return "Файл больше 8 МБ. Сожмите картинку или отправьте её как фото, а не файлом."
+    ext = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}.get(sniff_type(data))
+    if not ext:
+        return "Нужна картинка JPG, PNG или WEBP."
+    name = f"{kind}_{int(obj_id)}_{int(time.time() * 1000)}{ext}"
+    (_photo_dir() / name).write_bytes(data)
+    old = _photo_name(kind, obj_id)
+    if kind == "c":
+        set_course_field(obj_id, "photo", name)
+    else:
+        _cfg_upsert("store_section_cfg", "section_id", obj_id, photo=name)
+    _drop_photo(old)
+    return ""
+
+
+def _photo_name(kind: str, obj_id: int) -> Optional[str]:
+    if kind == "c":
+        row = course_row(obj_id)
+    else:
+        row = db.fetchone("SELECT * FROM store_section_cfg WHERE section_id=?", (int(obj_id),))
+    return (row or {}).get("photo") or None
+
+
+def _drop_photo(name: Optional[str]) -> None:
+    p = photo_file(name) if name else None
+    if p:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
+def delete_photo(kind: str, obj_id: int) -> None:
+    old = _photo_name(kind, obj_id)
+    if kind == "c":
+        db.execute("UPDATE store_courses SET photo=NULL WHERE subject_id=?", (int(obj_id),))
+    else:
+        db.execute("UPDATE store_section_cfg SET photo=NULL WHERE section_id=?", (int(obj_id),))
+    _drop_photo(old)
 
 
 def _cfg_upsert(table: str, key: str, row_id: int, **fields) -> None:
@@ -345,12 +480,17 @@ def set_lesson_hidden(lesson_id: int, hidden: bool) -> None:
 
 
 def set_course_field(subject_id: int, field: str, value) -> None:
-    """Одно поле курса витрины из бота: enabled, price, lesson_price, access_days."""
-    if field not in ("enabled", "price", "lesson_price", "access_days"):
+    """Одно поле курса витрины из бота: enabled, price, lesson_price, access_days, no_free, photo."""
+    if field not in ("enabled", "price", "lesson_price", "access_days", "no_free", "photo"):
         raise ValueError(field)
     if not course_row(subject_id):
         save_course(int(subject_id), False, 0, 0, "", 0)
-    v = (1 if value else 0) if field == "enabled" else _parse_price(value)
+    if field == "photo":
+        v = value or None
+    elif field in ("enabled", "no_free"):
+        v = 1 if value else 0
+    else:
+        v = _parse_price(value)
     db.execute(f"UPDATE store_courses SET {field}=?, updated_at=? WHERE subject_id=?", (v, utils.now_iso(), int(subject_id)))
 
 
@@ -387,7 +527,9 @@ def course_info(subject_id: int, tg_id: Optional[int] = None, with_lessons: bool
     info = {
         "id": subj["id"], "title": subj["title"],
         "description": (cr.get("blurb") or "").strip() or (subj.get("description") or "").strip(),
-        "cover_url": subj.get("cover_url") or "",
+        "cover_url": _photo_url(cr.get("photo")) or subj.get("cover_url") or "",
+        "has_photo": bool(cr.get("photo")),
+        "no_free": bool(cr.get("no_free")),
         "price": int(cr.get("price") or 0), "price_label": money(cr.get("price")),
         "access_days": int(cr.get("access_days") or 0), "access_label": days_label(cr.get("access_days")),
         "lessons_total": len(lessons), "trial_count": len(trial),
@@ -440,7 +582,8 @@ def admin_courses() -> list:
                     "enabled": bool(c.get("enabled")), "price": int(c.get("price") or 0),
                     "access_days": int(c.get("access_days") or 0), "blurb": c.get("blurb") or "",
                     "lesson_price": int(c.get("lesson_price") or 0),
-                    "sort_order": int(c.get("sort_order") or 0), "configured": bool(c)})
+                    "sort_order": int(c.get("sort_order") or 0), "configured": bool(c),
+                    "no_free": bool(c.get("no_free")), "photo_url": _photo_url(c.get("photo"))})
     out.sort(key=lambda x: (not x["enabled"], x["sort_order"] if x["enabled"] else 0))
     return out
 
@@ -476,15 +619,16 @@ def lesson_info(lesson_id: int, tg_id: Optional[int] = None) -> Optional[dict]:
                                           "ORDER BY sort_order, id", (raw["section_id"],))
              if not (lcfg_all.get(r["id"]) or {}).get("hidden")]
     cr = course_row(course_id) or {}
-    price, _src = effective_price(cr, db.fetchone("SELECT * FROM store_section_cfg WHERE section_id=?", (raw["section_id"],)),
-                                  db.fetchone("SELECT * FROM store_lesson_cfg WHERE lesson_id=?", (int(lesson_id),)))
+    lc = db.fetchone("SELECT * FROM store_lesson_cfg WHERE lesson_id=?", (int(lesson_id),))
+    price, _src = effective_price(cr, db.fetchone("SELECT * FROM store_section_cfg WHERE section_id=?", (raw["section_id"],)), lc)
+    trial = is_trial(_smart_free(raw, les), cr, lc)
     return {"id": int(lesson_id), "title": les.get("title") or raw["title"], "course_id": course_id,
             "section_title": sec["title"], "n": order.index(raw["id"]) + 1 if raw["id"] in order else 0,
-            "trial": not raw.get("is_paid") and not les.get("is_paid"),
+            "trial": trial,
             "has_video": bool(les.get("video_url") or les.get("youtube_id") or les.get("video_file_id")),
             "has_test": bool(les.get("test_id")), "has_note": bool(les.get("content_html")),
             "price": price, "price_label": money(price),
-            "buyable": price > 0 and not (not raw.get("is_paid") and not les.get("is_paid")),
+            "buyable": price > 0 and not trial,
             "bought": bool(tg_id) and lesson_bought(lesson_id, tg_id),
             "pending": pending_order(tg_id, course_id, int(lesson_id)) if tg_id else None}
 
@@ -1219,7 +1363,8 @@ def lesson_detail(lesson_id: int, tg_id: Optional[int]) -> Optional[dict]:
     if not course_id or lesson_hidden(lesson_id):
         return None                           # не на витрине или скрыт админом
     lesson = sc.resolve_lesson(dict(raw))
-    trial = not raw.get("is_paid") and not lesson.get("is_paid")
+    trial = is_trial(_smart_free(raw, lesson), course_row(course_id),
+                     db.fetchone("SELECT * FROM store_lesson_cfg WHERE lesson_id=?", (int(lesson_id),)))
     bought = has_access(course_id, tg_id)
     lesson_paid = not bought and lesson_bought(lesson_id, tg_id)
 

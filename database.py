@@ -3496,6 +3496,9 @@ def init_db() -> None:
             "ALTER TABLE users ADD COLUMN store_tg_chat INTEGER",
             "ALTER TABLE users ADD COLUMN store_link_token TEXT",
             "CREATE INDEX IF NOT EXISTS idx_users_store_token ON users(store_link_token)",
+            # v107: «все уроки платные» у курса (только витрина) и фото курса на витрине
+            "ALTER TABLE store_courses ADD COLUMN no_free INTEGER DEFAULT 0",
+            "ALTER TABLE store_courses ADD COLUMN photo TEXT",
         ):
             try:
                 cur.execute(_sql)
@@ -3523,6 +3526,15 @@ def init_db() -> None:
                 updated_at TEXT
             )
         """)
+        # v107: фото раздела на витрине; пробный ли урок на витрине (NULL — как на Smart ENT)
+        for _sql in (
+            "ALTER TABLE store_section_cfg ADD COLUMN photo TEXT",
+            "ALTER TABLE store_lesson_cfg ADD COLUMN trial INTEGER",
+        ):
+            try:
+                cur.execute(_sql)
+            except Exception:
+                pass
 
         # «Копия изменена» — триггеры: ловят любую правку (сайт, бот, импорт)
         # без правок в каждом обработчике. Создаются последними, после всех ALTER.

@@ -35,6 +35,7 @@ PAGE = 15
 
 class StoreStates(StatesGroup):
     value = State()          # ждём число или текст для поля (что именно — в data)
+    photo = State()          # v107: ждём фото курса или раздела (что именно — в data)
 
 
 def _e(s) -> str:
@@ -283,22 +284,45 @@ def _home_sync() -> tuple:
     url = st.store_url()
     on = st.courses()
     text = ("🛒 <b>Витрина</b>\n\n"
-            f"Адрес: {_e(url) if url else '❗ не указан (сайт → Админ-панель → Витрина → Настройки)'}\n"
+            f"Адрес: {_e(url) if url else '❗ не указан. Откройте адрес витрины один раз — запишется сам (или сайт → Админ-панель → Витрина → Настройки)'}\n"
             f"Курсов на витрине: <b>{len(on)}</b>\n"
             f"Заявок ждут проверки: <b>{c['pending']}</b>\n"
             f"Оплачено заявок: {c['approved']} · получено {c['money']} · покупателей {c['buyers']}\n"
-            f"Kaspi: {'✅ реквизиты указаны' if k['any'] else '❗ реквизиты не указаны'}\n\n"
+            f"Kaspi: {'✅ реквизиты указаны' if k['any'] else '❗ реквизиты не указаны'}\n"
+            f"Число видео и тестов на витрине: {'👁 показано' if st.show_counts() else '🙈 скрыто'}\n\n"
             "Новые уроки предметов на витрине появляются сами. Здесь — показ, цены и платность.")
     kb = InlineKeyboardBuilder()
     kb.button(text=f"📋 Заявки ({c['pending']})", callback_data="stm:orders")
     kb.button(text="📚 Курсы, разделы, уроки, цены", callback_data="stm:courses")
     kb.button(text="💳 Реквизиты Kaspi", callback_data="stm:pay")
     kb.button(text="💬 Менеджер", callback_data="stm:mgr")
+    all_paid = bool(on) and all(c.get("no_free") for c in on)
+    kb.button(text="🆓 Пробные как на Smart ENT (все курсы)" if all_paid else "🔒 Все уроки платные (все курсы)",
+              callback_data="stm:nfa:0" if all_paid else "stm:nfa:1")
+    kb.button(text="🙈 Скрыть число видео и тестов" if st.show_counts() else "👁 Показать число видео и тестов",
+              callback_data="stm:cnt")
     if url:
         kb.button(text="🌐 Открыть витрину", url=url)
     kb.button(text="⬅️ Админ-панель", callback_data="m:admin")
     kb.adjust(1)
     return text, kb.as_markup()
+
+
+@router.callback_query(F.data.startswith("stm:nfa:"), IsOwner())
+async def cb_no_free_all(call: CallbackQuery, state: FSMContext):
+    on = call.data.endswith(":1")
+    n = await asyncio.to_thread(st.set_no_free_all, on)
+    await call.answer(("🔒 Готово: на витрине все уроки платные, пробных нет. Курсов: " if on else
+                       "🆓 Готово: пробные уроки снова как на Smart ENT. Курсов: ") + str(n), show_alert=True)
+    await cb_home(call, state)
+
+
+@router.callback_query(F.data == "stm:cnt", IsOwner())
+async def cb_counts(call: CallbackQuery, state: FSMContext):
+    on = not await asyncio.to_thread(st.show_counts)
+    await asyncio.to_thread(st.save_settings, {"store_show_counts": "1" if on else ""})
+    await call.answer("👁 Число видео и тестов показано на витрине" if on else "🙈 Число видео и тестов скрыто")
+    await cb_home(call, state)
 
 
 @router.callback_query(F.data == "stm:home", IsOwner())
@@ -390,7 +414,9 @@ def _course_sync(sid: int) -> tuple:
             f"На витрине: {'✅ да' if cr.get('enabled') else '⛔ нет'}\n"
             f"Цена всего курса: <b>{st.money(cr.get('price'))}</b>\n"
             f"Цена одного урока (для всех уроков предмета): <b>{st.money(cr.get('lesson_price')) if cr.get('lesson_price') else 'не продаются поштучно'}</b>\n"
-            f"Срок доступа: <b>{st.days_label(cr.get('access_days'))}</b>\n\n"
+            f"Срок доступа: <b>{st.days_label(cr.get('access_days'))}</b>\n"
+            f"Пробные уроки: <b>{'🔒 нет, все уроки платные' if cr.get('no_free') else '🆓 как на Smart ENT'}</b>\n"
+            f"Фото курса: {'✅ есть' if cr.get('photo') else '— нет (на карточке цветной фон)'}\n\n"
             f"Разделов: {len(secs)} · уроков на витрине: {len(shown)} из {len(les)} · "
             f"пробных: {sum(1 for l in shown if l['trial'])}\n\n"
             "Цену урока можно поменять у раздела (тогда все уроки раздела стоят так) или у отдельного урока.")
@@ -399,6 +425,9 @@ def _course_sync(sid: int) -> tuple:
     kb.button(text="💰 Цена всего курса", callback_data=f"stm:set:cp:{sid}")
     kb.button(text="🎯 Цена урока для всего предмета", callback_data=f"stm:set:cl:{sid}")
     kb.button(text="⏳ Срок доступа", callback_data=f"stm:set:cd:{sid}")
+    kb.button(text="🆓 Пробные как на Smart ENT" if cr.get("no_free") else "🔒 Все уроки платные (без пробных)",
+              callback_data=f"stm:nf:{sid}")
+    kb.button(text="🖼 Фото курса", callback_data=f"stm:ph:c:{sid}")
     kb.button(text="🗂 Разделы и уроки", callback_data=f"stm:secs:{sid}")
     kb.button(text="⬅️ Курсы", callback_data="stm:courses")
     kb.adjust(1)
@@ -421,6 +450,17 @@ async def cb_course_enable(call: CallbackQuery):
     sid = int(call.data.split(":")[2])
     cr = await asyncio.to_thread(st.course_row, sid)
     await asyncio.to_thread(st.set_course_field, sid, "enabled", not (cr or {}).get("enabled"))
+    await _course_screen(call, sid)
+
+
+@router.callback_query(F.data.startswith("stm:nf:"), IsOwner())
+async def cb_no_free(call: CallbackQuery):
+    sid = int(call.data.split(":")[2])
+    cr = await asyncio.to_thread(st.course_row, sid)
+    on = not (cr or {}).get("no_free")
+    left = await asyncio.to_thread(st.set_no_free, sid, on)
+    await call.answer("🔒 Все уроки курса на витрине платные. На Smart ENT ничего не поменялось." if on else
+                      f"🆓 Пробные уроки как на Smart ENT: {left}.", show_alert=True)
     await _course_screen(call, sid)
 
 
@@ -459,6 +499,7 @@ def _sec_sync(sec_id: int) -> tuple:
                   else f"как у предмета: <b>{st.money(cr.get('lesson_price')) if cr.get('lesson_price') else 'поштучно не продаются'}</b>")
     text = (f"🗂 <b>{_e(sec['title'])}</b>\n\n"
             f"На витрине: {'🙈 скрыт' if one['hidden'] else '👁 показан'}\n"
+            f"Фото раздела: {'✅ есть' if one.get('photo_url') else '— нет'}\n"
             f"Цена одного урока в разделе: {price_line}\n"
             f"Уроков: {len(one['lessons'])}\n\n"
             "Цена раздела действует на все его уроки, кроме тех, у которых своя цена.")
@@ -468,6 +509,7 @@ def _sec_sync(sec_id: int) -> tuple:
     if one["own_price"] is not None:
         kb.button(text="↩️ Цена как у предмета", callback_data=f"stm:sr:{sec_id}")
     kb.button(text="📄 Уроки раздела", callback_data=f"stm:ls:{sec_id}:0")
+    kb.button(text="🖼 Фото раздела", callback_data=f"stm:ph:s:{sec_id}")
     kb.button(text="⬅️ Разделы", callback_data=f"stm:secs:{sid}")
     kb.adjust(1)
     return text, kb.as_markup()
@@ -550,13 +592,17 @@ def _lesson_sync(lid: int) -> tuple:
              else f"поштучно не продаётся ({st.PRICE_SRC[les['price_src']]})")
     text = (f"📄 <b>{_e(les['title'])}</b>\n"
             f"Раздел: {_e(sec['title'])}\n\n"
-            f"Доступ: {'🆓 бесплатный — пробный урок, открыт всем' if les['trial'] else '💎 платный'}\n"
-            f"На витрине: {'🙈 скрыт' if les['hidden'] else '👁 показан'}"
+            f"На витрине: {'🆓 пробный — открыт всем бесплатно' if les['trial'] else '💎 платный'}"
+            + (" (отмечено здесь)" if les.get("trial_own") else "") + "\n"
+            f"На Smart ENT: {'бесплатный' if les.get('smart_free') else 'платный'} — от кнопок здесь не меняется\n"
+            f"Показ на витрине: {'🙈 скрыт' if les['hidden'] else '👁 показан'}"
             + (" (скрыт весь раздел)" if les["hidden"] and not les["own_hidden"] else "") + "\n"
-            + ("" if les["trial"] else f"Цена урока: {price}\n")
-            + "\n⚠️ «Платный/бесплатный» — общий с Smart ENT: поменяется и там.")
+            + ("" if les["trial"] else f"Цена урока: {price}\n"))
     kb = InlineKeyboardBuilder()
-    kb.button(text="💎 Сделать платным" if les["trial"] else "🆓 Сделать бесплатным (пробным)", callback_data=f"stm:lp:{lid}")
+    kb.button(text="💎 Сделать платным на витрине" if les["trial"] else "🆓 Сделать пробным на витрине",
+              callback_data=f"stm:lp:{lid}")
+    if les.get("trial_own"):
+        kb.button(text="↩️ Пробный или нет — как у курса", callback_data=f"stm:lt:{lid}")
     kb.button(text="👁 Показать на витрине" if les["own_hidden"] else "🙈 Скрыть с витрины", callback_data=f"stm:lh:{lid}")
     kb.button(text="💰 Своя цена урока", callback_data=f"stm:set:lp:{lid}")
     if les["price_src"] == "lesson":
@@ -580,8 +626,17 @@ async def cb_lesson(call: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data.startswith("stm:lp:"), IsOwner())
 async def cb_lesson_paid(call: CallbackQuery):
     lid = int(call.data.split(":")[2])
-    paid = await asyncio.to_thread(st.toggle_lesson_paid, lid)
-    await call.answer("Урок теперь платный 💎" if paid else "Урок теперь бесплатный 🆓 — открыт всем")
+    trial = await asyncio.to_thread(st.lesson_trial, lid)
+    await asyncio.to_thread(st.set_lesson_trial, lid, not trial)
+    await call.answer("💎 На витрине урок платный" if trial else "🆓 На витрине урок пробный — открыт всем бесплатно")
+    await _lesson_screen(call, lid)
+
+
+@router.callback_query(F.data.startswith("stm:lt:"), IsOwner())
+async def cb_lesson_trial_reset(call: CallbackQuery):
+    lid = int(call.data.split(":")[2])
+    await asyncio.to_thread(st.set_lesson_trial, lid, None)
+    await call.answer("Пробный или нет — теперь как у всего курса")
     await _lesson_screen(call, lid)
 
 
@@ -599,6 +654,98 @@ async def cb_lesson_reset(call: CallbackQuery):
     await asyncio.to_thread(st.set_lesson_price, lid, None)
     await call.answer("Цена урока теперь как у раздела")
     await _lesson_screen(call, lid)
+
+
+# ===================== фото курса и раздела (v107) =====================
+
+_PHOTO_ASK = {
+    "c": ("🖼 <b>Фото курса</b>\n\n"
+          "Оно стоит на карточке курса на главной витрины и вверху страницы курса.\n\n"
+          "📐 <b>Размер: 1200 × 600 пикселей</b> (ширина в 2 раза больше высоты).\n"
+          "Подойдёт и больше, например 1600 × 800, главное — пропорция 2 к 1.\n"
+          "Формат: JPG или PNG, до 8 МБ.\n"
+          "Главное (лицо, надпись) держите в центре: на телефоне края чуть обрезаются.\n"
+          "Крупный текст на фото не нужен: название курса витрина пишет сама под фото.\n\n"
+          "Отправьте картинку сюда одним сообщением. Лучше «файлом» (без сжатия), но можно и обычным фото."),
+    "s": ("🖼 <b>Фото раздела</b>\n\n"
+          "Оно стоит полосой над темами раздела в программе курса.\n\n"
+          "📐 <b>Размер: 1200 × 400 пикселей</b> (ширина в 3 раза больше высоты).\n"
+          "Формат: JPG или PNG, до 8 МБ. Главное держите в центре.\n\n"
+          "Отправьте картинку сюда одним сообщением. Лучше «файлом» (без сжатия), но можно и обычным фото."),
+}
+
+
+def _photo_back(kind: str, obj: int) -> str:
+    return f"stm:c:{obj}" if kind == "c" else f"stm:s:{obj}"
+
+
+@router.callback_query(F.data.startswith("stm:ph:"), IsOwner())
+async def cb_photo(call: CallbackQuery, state: FSMContext):
+    _, _, kind, obj = call.data.split(":")
+    obj = int(obj)
+    if kind not in _PHOTO_ASK:
+        await call.answer()
+        return
+    has = await asyncio.to_thread(st._photo_name, kind, obj)
+    await state.set_state(StoreStates.photo)
+    await state.update_data(kind=kind, obj=obj)
+    kb = InlineKeyboardBuilder()
+    if has:
+        kb.button(text="🗑 Убрать фото", callback_data=f"stm:phx:{kind}:{obj}")
+    kb.button(text="✖️ Отмена", callback_data=_photo_back(kind, obj))
+    kb.adjust(1)
+    text = _PHOTO_ASK[kind] + ("\n\nСейчас фото уже стоит — новое его заменит." if has else "")
+    await call.message.answer(text, parse_mode="HTML", reply_markup=kb.as_markup())
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("stm:phx:"), IsOwner())
+async def cb_photo_drop(call: CallbackQuery, state: FSMContext):
+    _, _, kind, obj = call.data.split(":")
+    obj = int(obj)
+    await state.clear()
+    await asyncio.to_thread(st.delete_photo, kind, obj)
+    await call.answer("🗑 Фото убрано")
+    if kind == "c":
+        await _course_screen(call, obj)
+    else:
+        await _sec_screen(call, obj)
+
+
+@router.message(StoreStates.photo, IsOwner())
+async def msg_photo(message: Message, state: FSMContext):
+    data = await state.get_data()
+    kind, obj = data.get("kind"), int(data.get("obj") or 0)
+    file_id, size = None, 0
+    if message.photo:
+        ph = message.photo[-1]                  # самый крупный вариант
+        file_id, size = ph.file_id, ph.file_size or 0
+    elif message.document and (message.document.mime_type or "").startswith("image/"):
+        file_id, size = message.document.file_id, message.document.file_size or 0
+    if not file_id:
+        await message.answer("⚠️ Нужна картинка: фото или файл JPG/PNG. Попробуйте ещё раз или нажмите «Отмена».")
+        return
+    if size > st.PHOTO_MAX_BYTES:
+        await message.answer("⚠️ Файл больше 8 МБ. Сожмите картинку или отправьте её обычным фото.")
+        return
+    try:
+        buf = await message.bot.download(file_id)
+        raw = buf.read() if buf else b""
+    except Exception as e:
+        log.warning("витрина: фото не скачалось: %s", e)
+        await message.answer("⚠️ Не получилось скачать картинку. Отправьте ещё раз.")
+        return
+    err = await asyncio.to_thread(st.save_photo, kind, obj, raw)
+    if err:
+        await message.answer(f"⚠️ {err}\nПопробуйте ещё раз или нажмите «Отмена».")
+        return
+    await state.clear()
+    if kind == "c":
+        text, kb = await asyncio.to_thread(_course_sync, obj)
+    else:
+        text, kb = await asyncio.to_thread(_sec_sync, obj)
+    await message.answer("✅ Фото поставлено. Обновите витрину, чтобы увидеть.\n\n" + text, parse_mode="HTML",
+                         reply_markup=kb, disable_web_page_preview=True)
 
 
 # ===================== ввод чисел и текста =====================

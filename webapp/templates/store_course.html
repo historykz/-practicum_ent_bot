@@ -6,19 +6,22 @@
 {% block content %}
 {% from "_store_manager.html" import mgr_buttons with context %}
 {% set owned = course.access %}
+{% set show_n = store.store_show_counts == '1' %}
 <p class="st-crumbs"><a href="/">Все курсы</a></p>
 {% if locked_id and not owned %}
 <div class="st-alert">🔒 Этот урок платный. Ниже в программе он подсвечен: его можно купить отдельно{% if not course.lesson_buyable %} в составе курса{% endif %} или открыть весь курс.</div>
 {% endif %}
+{% if course.has_photo %}<img class="st-course-photo st-photo-m" src="{{ course.cover_url }}" alt="{{ course.title }}" decoding="async">{% endif %}
 <div class="st-course">
   <div class="st-course-main">
+    {% if course.has_photo %}<img class="st-course-photo st-photo-d" src="{{ course.cover_url }}" alt="{{ course.title }}" decoding="async">{% endif %}
     <h1>{{ course.title }}</h1>
     {% if course.description %}<p class="st-lead">{{ course.description }}</p>{% endif %}
     <div class="st-chips">
       <span>📚 {{ plural(course.lessons_total, "урок", "урока", "уроков") }}</span>
       <span>🗂 {{ plural(course.sections_count, "раздел", "раздела", "разделов") }}</span>
-      {% if course.video_count %}<span>🎬 {{ course.video_count }} с видео</span>{% endif %}
-      {% if course.test_count %}<span>📝 {{ course.test_count }} с тестами</span>{% endif %}
+      {% if show_n and course.video_count %}<span>🎬 {{ course.video_count }} с видео</span>{% endif %}
+      {% if show_n and course.test_count %}<span>📝 {{ course.test_count }} с тестами</span>{% endif %}
       {% if course.trial_count %}<span class="st-chip-free">🆓 {{ plural(course.trial_count, "пробный", "пробных", "пробных") }}</span>{% endif %}
     </div>
 
@@ -96,7 +99,7 @@
     <h2 class="st-prog-title">{{ course.title }}</h2>
     <div class="st-prog-sub">Программа курса · {{ plural(course.lessons_total, "тема", "темы", "тем") }}</div>
     <div class="st-legend">
-      <span class="st-lg st-lg-free">🆓 Бесплатно — смотреть сразу</span>
+      {% if course.trial_count %}<span class="st-lg st-lg-free">🆓 Бесплатно — смотреть сразу</span>{% endif %}
       {% if owned %}<span class="st-lg st-lg-open">✅ Открыто вам</span>{% else %}
       <span class="st-lg st-lg-lock">🔒 Платно — {% if course.lesson_buyable %}купить урок {% if course.lesson_price_from %}от{% else %}за{% endif %} {{ course.lesson_price_label }} или {% endif %}весь курс</span>{% endif %}
     </div>
@@ -106,6 +109,7 @@
   </div>
   {% for sec in course.sections %}
   <div class="st-period" id="period-{{ sec.id }}">
+    {% if sec.photo_url %}<img class="st-period-photo" src="{{ sec.photo_url }}" alt="{{ sec.title }}" loading="lazy" decoding="async">{% endif %}
     <div class="st-period-chip"><span>{{ sec.title }}</span></div>
     <div class="st-prog-grid">
       {% for l in sec.lessons %}
@@ -115,7 +119,7 @@
         <span class="st-topic-n">{{ l.n }}</span>
         {% if is_open or l.trial %}<a class="st-topic-t" href="/learn/lesson/{{ l.url_id }}">{{ l.title }}</a>
         {% else %}<span class="st-topic-t">{{ l.title }}</span>{% endif %}
-        <div class="st-topic-meta">{% if l.has_video %}<span title="Есть видео">🎬 видео</span>{% endif %}{% if l.has_test %}<span title="Есть тест">📝 тест</span>{% endif %}</div>
+        {% if show_n %}<div class="st-topic-meta">{% if l.has_video %}<span title="Есть видео">🎬 видео</span>{% endif %}{% if l.has_test %}<span title="Есть тест">📝 тест</span>{% endif %}</div>{% endif %}
         <div class="st-topic-foot">
           {% if is_open %}<a class="st-act st-act-open" href="/learn/lesson/{{ l.url_id }}">▶ Открыть</a>
           {% elif l.trial %}<a class="st-act st-act-free" href="/learn/lesson/{{ l.url_id }}">🆓 Смотреть бесплатно</a>
