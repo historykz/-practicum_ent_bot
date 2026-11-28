@@ -156,6 +156,20 @@
   <button class="btn btn-primary" type="submit">Сохранить</button>
 </form>
 <div class="as-help">
+  <b>Витрина без своего домена (бесплатный адрес Railway)</b>
+  <ol class="as-small">
+    <li>Railway → ваш проект → <b>+ New → Empty Service</b> (пустой сервис). Назовите его, например, <b>smartent-kurs</b>.</li>
+    <li>В нём откройте <b>Variables</b> и добавьте две переменные:<br>
+      <code>STORE_PROXY_ONLY</code> = <code>1</code><br>
+      <code>STORE_PROXY_KEY</code> = <code>{{ proxy_key }}</code></li>
+    <li>Только после этого: <b>Settings → Source → Connect Repo</b> → выберите репозиторий бота (тот же, что у основного сервиса).</li>
+    <li><b>Settings → Networking → Generate Domain</b>. Railway даст адрес вида <code>smartent-kurs.up.railway.app</code>.</li>
+    <li>Впишите этот адрес ниже в «Адрес витрины» и сохраните. Это и есть ссылка на витрину для покупателей.</li>
+  </ol>
+  <span class="muted as-small">Порядок важен: переменная STORE_PROXY_ONLY=1 до подключения репозитория — иначе второй сервис запустит копию бота.
+    Второй сервис ничего не хранит и стоит около $0,5 в месяц.</span>
+</div>
+<div class="as-help">
   <b>Как подключить адрес витрины</b>
   <ol class="as-small">
     <li>Купите домен в зоне <b>.com</b>, .online или .academy (например, smartent-kurs.com). Домен <b>.kz</b> не подходит: по правилам Казахстана он должен вести на сервер в Казахстане, а Railway за рубежом.</li>

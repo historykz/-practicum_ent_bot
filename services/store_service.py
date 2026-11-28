@@ -116,6 +116,24 @@ def is_store_host(host_header: str) -> bool:
     return got == want or got == "www." + want or "www." + got == want
 
 
+_KEY_CACHE = {"at": 0.0, "key": ""}
+
+
+def proxy_key() -> str:
+    """Ключ передатчика витрины (второй сервис Railway без своего домена). Создаётся один раз."""
+    import time
+    now = time.monotonic()
+    if now - _KEY_CACHE["at"] <= 60 and _KEY_CACHE["key"]:
+        return _KEY_CACHE["key"]
+    row = db.fetchone("SELECT value FROM settings WHERE key='store_proxy_key'")
+    key = (row or {}).get("value") if row else ""
+    if not key:
+        key = secrets.token_hex(16)
+        db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('store_proxy_key', ?)", (key,))
+    _KEY_CACHE.update(at=now, key=key)
+    return key
+
+
 def store_url() -> str:
     h = store_host()
     return f"https://{h}" if h else ""
