@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Фон сайта — Smart ENT{% endblock %}
+{% block page_title %}Фон сайта{% endblock %}
+{% block content %}
+<nav class="admin-crumbs"><a href="/admin">⚙️ Админ-панель</a><span>›</span><span class="crumb-current">🎨 Фон сайта</span></nav>
+<h1>🎨 Фон сайта</h1>
+<p class="muted">Отправьте скриншот в ChatGPT или Claude вместе с запросом ниже, вставьте полученный код и нажмите «Сохранить».
+  Фон работает в отдельной рамке позади страницы: код не может сломать сайт. В админке фона нет.</p>
+{% if message %}<div class="alert alert-ok">{{ message }}</div>{% endif %}
+<style>
+  .bg-box { border:1px solid var(--border); border-radius:16px; padding:14px; margin:0 0 18px; }
+  .bg-box textarea { width:100%; min-height:200px; font:13px/1.4 ui-monospace, Menlo, monospace; }
+  .bg-row { display:flex; gap:14px; flex-wrap:wrap; align-items:center; margin:10px 0; }
+  .bg-row form { display:inline-block; }
+  .bg-prompt { white-space:pre-wrap; background:var(--bg); border:1px dashed var(--border); border-radius:12px; padding:10px 12px; font-size:.92rem; }
+  .bg-state { font-weight:700; }
+</style>
+
+<div class="bg-box">
+  <b>Запрос для ChatGPT или Claude</b> <button type="button" class="btn btn-small" id="copy-prompt">Скопировать</button>
+  <div class="bg-prompt" id="prompt">{{ prompt }}</div>
+</div>
+
+{% for slot, s in slots.items() %}
+<div class="bg-box" id="slot-{{ slot }}">
+  <h2>{{ s.title }}</h2>
+  <p class="bg-state">Сейчас: {% if s.meta.on %}✅ свой фон, {% if s.meta.scope == 'home' %}только на главной{% else %}на всех страницах{% endif %}, затемнение {{ s.meta.fade }}%{% else %}обычный фон (как было){% endif %}</p>
+  <form method="post" action="/admin/design/{{ slot }}/save">
+    <textarea name="code" placeholder="Вставьте сюда код фона (HTML или CSS)">{{ s.code }}</textarea>
+    <div class="bg-row">
+      <label><input type="radio" name="scope" value="all" {% if s.meta.scope != 'home' %}checked{% endif %}> на всех страницах</label>
+      <label><input type="radio" name="scope" value="home" {% if s.meta.scope == 'home' %}checked{% endif %}> только на главной</label>
+      <label>Затемнение поверх фона
+        <select name="fade">{% for f in fades %}<option value="{{ f }}" {% if s.meta.fade == f %}selected{% endif %}>{{ f }}%</option>{% endfor %}</select></label>
+    </div>
+    <button class="btn btn-primary" type="submit">💾 Сохранить</button>
+  </form>
+  <div class="bg-row">
+    {% if s.meta.on %}<form method="post" action="/admin/design/{{ slot }}/clear" onsubmit="return confirm('Убрать фон? Станет как было.')"><button class="btn btn-danger" type="submit">🗑 Убрать фон</button></form>{% endif %}
+    <span class="muted">Готовые:</span>
+    {% for key, p in presets.items() %}<form method="post" action="/admin/design/{{ slot }}/preset/{{ key }}"><button class="btn btn-small" type="submit">{{ p[0] }}</button></form>{% endfor %}
+    <a class="btn btn-small" href="{% if slot == 'store' %}/admin/store/preview{% else %}/learn{% endif %}" target="_blank" rel="noopener">👀 Посмотреть</a>
+  </div>
+</div>
+{% endfor %}
+<p class="muted">То же в боте: Админ-панель → 🎨 Фон сайта (код можно прислать текстом или файлом .html).</p>
+<script>
+document.getElementById('copy-prompt').addEventListener('click', function () {
+  var t = document.getElementById('prompt').textContent, b = this;
+  window.__seShareCopy = true;
+  (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () { b.textContent = 'Скопировано ✓'; }, function () {});
+  window.__seShareCopy = false;
+});
+</script>
+{% endblock %}

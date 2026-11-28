@@ -3491,6 +3491,11 @@ def init_db() -> None:
             # что выдал админ вместе с покупкой: Premium (срок в днях, 0 — навсегда) и доп. предметы (id через запятую)
             "ALTER TABLE store_orders ADD COLUMN grant_premium TEXT",
             "ALTER TABLE store_orders ADD COLUMN grant_extra TEXT",
+            # v105: покупатель витрины привязывает свой Telegram по ссылке на бота (юзернейм не нужен):
+            # туда приходят уведомления «доступ открыт / чек отклонён»
+            "ALTER TABLE users ADD COLUMN store_tg_chat INTEGER",
+            "ALTER TABLE users ADD COLUMN store_link_token TEXT",
+            "CREATE INDEX IF NOT EXISTS idx_users_store_token ON users(store_link_token)",
         ):
             try:
                 cur.execute(_sql)

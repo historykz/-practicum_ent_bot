@@ -63,6 +63,7 @@
         </label>
         <button type="submit" class="btn btn-primary st-btn-big st-w100">Отправить чек</button>
         <p class="muted st-small">Мы проверим оплату и откроем {% if lesson %}урок{% else %}курс{% endif %}. Статус видно в «Мои курсы».</p>
+        {% if not store_tg_linked %}<p class="st-small st-tg-note">⚠️ После отправки чека <b>обязательно</b> откройте наш Telegram-бот и нажмите «Старт» — кнопка будет на следующей странице. Туда придёт сообщение, что доступ открыт.</p>{% endif %}
       </form>
     </li>
   </ol>

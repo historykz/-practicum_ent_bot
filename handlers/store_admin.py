@@ -63,6 +63,37 @@ async def _show(call: CallbackQuery, text: str, kb) -> None:
 
 # ===================== заявки: кнопки под чеком =====================
 
+async def on_shop_start(message: Message, token: str) -> None:
+    """Покупатель витрины открыл бота по своей ссылке («Мои курсы» → «Открыть бота»)."""
+    u = await asyncio.to_thread(st.link_by_token, token, message.chat.id)
+    site = st.store_url()
+    kb = InlineKeyboardBuilder()
+    if site:
+        kb.button(text="📚 Мои курсы на сайте", url=f"{site}/my")
+    if not u:
+        await message.answer("⚠️ Ссылка не подошла. Откройте на сайте «Мои курсы» и нажмите кнопку бота ещё раз.",
+                             reply_markup=kb.as_markup() if site else None)
+        return
+
+    def _summary():
+        courses = st.my_courses(u["tg_id"])
+        lessons = st.my_lessons(u["tg_id"])
+        pending = [o for o in st.my_orders(u["tg_id"]) if o["status"] == "pending"]
+        return courses, lessons, pending
+
+    courses, lessons, pending = await asyncio.to_thread(_summary)
+    lines = ["✅ <b>Готово! Этот Telegram привязан к аккаунту на сайте</b>",
+             f"{_e(u['display'])} · {_e(u['phone_label'])}", "",
+             "Сюда придёт сообщение, как только мы проверим оплату и откроем доступ."]
+    if pending:
+        lines += ["", "⏳ <b>На проверке:</b>"] + [f"• {_e(o['course_title'])} — {_e(o['what'])}, {o['amount_label']}" for o in pending]
+    if courses or lessons:
+        lines += ["", "📚 <b>Уже открыто:</b>"] + [f"• {_e(c['title'])} ({_e(c['label'])})" for c in courses]             + [f"• урок «{_e(l['title'])}» ({_e(l['label'])})" for l in lessons]
+    lines += ["", "Учиться — на сайте, в «Мои курсы»: там конспекты, видео, задания и тесты."]
+    await message.answer("\n".join(lines), parse_mode="HTML", reply_markup=kb.as_markup() if site else None,
+                         disable_web_page_preview=True)
+
+
 async def _mark(call: CallbackQuery, line: str) -> None:
     """Дописать итог под заявкой и убрать кнопки, чтобы не нажали второй раз."""
     msg = call.message
@@ -195,6 +226,7 @@ async def _finish(call: CallbackQuery, o: dict, prem: int, extra: list) -> None:
         await call.answer("Доступ уже был открыт", show_alert=True)
     else:
         await call.answer("✅ Доступ открыт")
+        asyncio.create_task(st.notify_buyer(done["id"]))
     base, kb = st.order_card(done)
     lines = [f"✅ <b>Доступ открыт</b>: {_e(done['what'])} ({_e(done['until_label'] or 'навсегда')})",
              f"💎 Premium: {_e('да, ' + done['premium_label']) if done.get('premium_label') else 'нет'}",
@@ -237,7 +269,10 @@ async def cb_reject(call: CallbackQuery):
         await call.answer(res.get("error") or "Не получилось", show_alert=True)
         return
     await call.answer("Заявка отклонена")
-    await _mark(call, f"❌ Отклонено — {call.from_user.full_name}. Покупатель увидит это в «Мои курсы».")
+    asyncio.create_task(st.notify_buyer(order_id))
+    tg_ok = bool(await asyncio.to_thread(st.buyer_chat, res["order"]["user_tg_id"]))
+    await _mark(call, f"❌ Отклонено — {call.from_user.full_name}. Покупатель увидит это в «Мои курсы»"
+                + (" и получит сообщение в боте." if tg_ok else "."))
 
 
 # ===================== главное меню витрины =====================

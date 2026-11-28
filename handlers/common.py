@@ -45,6 +45,12 @@ async def cmd_start_deep(message: Message, command: CommandObject, state: FSMCon
     arg = (command.args or "").strip()
     lang = _resolve_lang(user)
 
+    # === v105: покупатель витрины привязывает Telegram (start=shop_<код>) — юзернейм не нужен ===
+    if arg.startswith("shop_") and message.chat.type == "private":
+        from handlers import store_admin as _store_admin
+        await _store_admin.on_shop_start(message, arg[5:])
+        return
+
     # === Дуэль по ссылке-приглашению (start=duel_<code>) ===
     if arg.startswith("duel_") and message.chat.type == "private":
         code = arg[5:]
