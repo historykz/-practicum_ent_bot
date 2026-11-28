@@ -84,6 +84,8 @@ def save_settings(values: dict) -> None:
         v = (v or "").strip()
         if k == "store_host":
             v = normalize_host(v)
+            if v and is_main_host(v):
+                v = ""                    # адрес самого Smart ENT не может быть адресом витрины
         elif k == "store_kaspi_card":
             v = re.sub(r"\D", "", v)[:19]
         db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (k, v[:4000]))
@@ -99,6 +101,46 @@ def normalize_host(raw: str) -> str:
 
 
 _HOST_CACHE = {"at": 0.0, "host": ""}
+MAIN_HOST_DEFAULT = "practicumentbot-production.up.railway.app"
+
+
+def _bare(host: str) -> str:
+    h = normalize_host(host or "")
+    return h[4:] if h.startswith("www.") else h
+
+
+_MAIN_CACHE = {"at": -1e9, "hosts": set()}
+
+
+def main_hosts() -> set:
+    """Адреса самого Smart ENT (сайт и мини-приложение). Их нельзя считать адресом витрины:
+    иначе весь Smart ENT, бот и классы показали бы витрину (так было в v107). Держим 60 секунд."""
+    now = time.monotonic()
+    if now - _MAIN_CACHE["at"] < 60 and _MAIN_CACHE["hosts"]:
+        return _MAIN_CACHE["hosts"]
+    out = {MAIN_HOST_DEFAULT}
+    for raw in (os.getenv("RAILWAY_PUBLIC_DOMAIN", ""), os.getenv("RAILWAY_STATIC_URL", ""),
+                getattr(config, "SITE_URL", "") or "", setting("site_public_url")):
+        h = _bare(raw or "")
+        if h:
+            out.add(h)
+    _MAIN_CACHE.update(at=now, hosts=out)
+    return out
+
+
+def is_main_host(host: str) -> bool:
+    h = _bare(host)
+    return bool(h) and h in main_hosts()
+
+
+def host_problem(raw: str) -> str:
+    """Почему адрес нельзя сделать адресом витрины. Пусто — можно."""
+    h = normalize_host(raw or "")
+    if not h or "." not in h:
+        return "Нужен адрес вида beneficial-determination-production-ebbe3e66.up.railway.app"
+    if is_main_host(h):
+        return "Это адрес самого Smart ENT, а не витрины. Нужен адрес второго сервиса Railway."
+    return ""
 
 
 def store_host() -> str:
@@ -106,7 +148,8 @@ def store_host() -> str:
     import time
     now = time.monotonic()
     if now - _HOST_CACHE["at"] > 15:
-        _HOST_CACHE["host"] = normalize_host(setting("store_host") or os.getenv("STORE_HOST", ""))
+        h = normalize_host(setting("store_host") or os.getenv("STORE_HOST", ""))
+        _HOST_CACHE["host"] = "" if (h and is_main_host(h)) else h     # адрес Smart ENT витриной не бывает
         _HOST_CACHE["at"] = now
     return _HOST_CACHE["host"]
 

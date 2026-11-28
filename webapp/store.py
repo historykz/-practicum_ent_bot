@@ -75,11 +75,10 @@ async def store_middleware(request: web.Request, handler):
             if ip:
                 request["client_ip_override"] = ip[:64]
             fh = st.normalize_host(request.headers.get("X-Forwarded-Host") or "")
-            if fh:
+            # Railway может подменить этот заголовок адресом самого Smart ENT — такой не берём.
+            # Адрес витрины сам больше не записываем (v108): в v107 так записался адрес Smart ENT.
+            if fh and not await asyncio.to_thread(st.is_main_host, fh):
                 request["store_public_host"] = fh
-                # v107: адрес витрины не вписан — запоминаем адрес передатчика сам (ссылки в боте и письмах)
-                if not await asyncio.to_thread(st.store_host):
-                    await asyncio.to_thread(st.save_settings, {"store_host": fh})
     preview = False
     if not host_on:
         p = request.path

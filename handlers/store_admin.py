@@ -284,7 +284,7 @@ def _home_sync() -> tuple:
     url = st.store_url()
     on = st.courses()
     text = ("🛒 <b>Витрина</b>\n\n"
-            f"Адрес: {_e(url) if url else '❗ не указан. Откройте адрес витрины один раз — запишется сам (или сайт → Админ-панель → Витрина → Настройки)'}\n"
+            f"Адрес: {_e(url) if url else '❗ не указан — нажмите «🌐 Адрес витрины»'}\n"
             f"Курсов на витрине: <b>{len(on)}</b>\n"
             f"Заявок ждут проверки: <b>{c['pending']}</b>\n"
             f"Оплачено заявок: {c['approved']} · получено {c['money']} · покупателей {c['buyers']}\n"
@@ -296,6 +296,7 @@ def _home_sync() -> tuple:
     kb.button(text="📚 Курсы, разделы, уроки, цены", callback_data="stm:courses")
     kb.button(text="💳 Реквизиты Kaspi", callback_data="stm:pay")
     kb.button(text="💬 Менеджер", callback_data="stm:mgr")
+    kb.button(text="🌐 Адрес витрины", callback_data="stm:set:sh:0")
     all_paid = bool(on) and all(c.get("no_free") for c in on)
     kb.button(text="🆓 Пробные как на Smart ENT (все курсы)" if all_paid else "🔒 Все уроки платные (все курсы)",
               callback_data="stm:nfa:0" if all_paid else "stm:nfa:1")
@@ -760,9 +761,12 @@ _ASK = {
     "kl": "🔗 Отправьте ссылку на оплату Kaspi (начинается с https://). Чтобы убрать — отправьте «-».",
     "mt": "💬 Отправьте Telegram менеджера: @имя или ссылку t.me. Чтобы убрать — отправьте «-».",
     "mw": "💬 Отправьте WhatsApp менеджера: номер или ссылку wa.me. Чтобы убрать — отправьте «-».",
+    "sh": ("🌐 Отправьте адрес витрины — его даёт Railway у второго сервиса (Settings → Networking).\n"
+           "Например: beneficial-determination-production-ebbe3e66.up.railway.app\n"
+           "Адрес самого Smart ENT сюда не подходит. Чтобы убрать — отправьте «-»."),
 }
 _SETTING = {"kc": "store_kaspi_card", "kl": "store_kaspi_link",
-            "mt": "store_manager_tg", "mw": "store_manager_wa"}
+            "mt": "store_manager_tg", "mw": "store_manager_wa", "sh": "store_host"}
 
 
 @router.callback_query(F.data.startswith("stm:set:"), IsOwner())
@@ -778,7 +782,7 @@ async def cb_set(call: CallbackQuery, state: FSMContext):
 
 def _back_cb(kind: str, obj: int) -> str:
     return {"cp": f"stm:c:{obj}", "cl": f"stm:c:{obj}", "cd": f"stm:c:{obj}", "sp": f"stm:s:{obj}",
-            "lp": f"stm:l:{obj}"}.get(kind, "stm:pay" if kind.startswith("k") else "stm:mgr")
+            "lp": f"stm:l:{obj}", "sh": "stm:home"}.get(kind, "stm:pay" if kind.startswith("k") else "stm:mgr")
 
 
 def _apply_sync(kind: str, obj: int, text: str) -> str:
@@ -806,6 +810,8 @@ def _apply_sync(kind: str, obj: int, text: str) -> str:
         return st.card_problem(t)
     elif kind == "kl" and not t.startswith("https://"):
         return "Ссылка должна начинаться с https://"
+    elif kind == "sh" and st.host_problem(t):
+        return st.host_problem(t)
     st.save_settings({key: t})
     return ""
 
@@ -825,6 +831,8 @@ async def msg_value(message: Message, state: FSMContext):
         text, kb = await asyncio.to_thread(_sec_sync, obj)
     elif kind == "lp":
         text, kb = await asyncio.to_thread(_lesson_sync, obj)
+    elif kind == "sh":
+        text, kb = await asyncio.to_thread(_home_sync)
     elif kind.startswith("k"):
         text, kb = await asyncio.to_thread(_pay_sync)
     else:
