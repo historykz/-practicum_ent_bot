@@ -202,6 +202,8 @@ async def main() -> None:
     dp.include_router(_rewards_admin.router)  # вознаграждения: суммы и причины вводятся текстом
     from handlers import sub_gate as _sub_gate
     dp.include_router(_sub_gate.router)       # обязательная подписка в группах: админка и «Проверить подписку»
+    from handlers import store_admin as _store_admin
+    dp.include_router(_store_admin.router)    # v104: витрина — заявки на покупку курса (кнопки под чеком)
     dp.include_router(modes_admin.router) # админка режимов (callback, не текст)
     dp.include_router(appeals.router)
     dp.include_router(profile_subjects.router)

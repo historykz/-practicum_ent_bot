@@ -1,0 +1,29 @@
+{# «Написать менеджеру» на витрине (v104): значки Telegram и WhatsApp, ссылки из настроек витрины #}
+{% macro tg_icon() %}<svg class="st-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="#229ED9"/><path fill="#fff" d="M5.43 11.87l11.08-4.27c.51-.19.96.12.8.9l-1.89 8.9c-.14.63-.51.79-1.04.49l-2.88-2.12-1.39 1.34c-.15.15-.28.28-.58.28l.21-2.93 5.33-4.82c.23-.21-.05-.32-.36-.12l-6.59 4.15-2.84-.89c-.62-.19-.63-.62.13-.91z"/></svg>{% endmacro %}
+{% macro wa_icon() %}<svg class="st-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="#25D366"/><path fill="#fff" d="M12.04 5.2a6.77 6.77 0 0 0-5.82 10.23L5.3 18.8l3.45-.9a6.77 6.77 0 1 0 3.29-12.7zm0 12.39c-1.02 0-2.02-.27-2.89-.79l-.21-.12-2.05.54.55-2-.14-.21a5.62 5.62 0 1 1 4.74 2.58zm3.08-4.21c-.17-.08-1-.49-1.15-.55-.16-.06-.27-.08-.38.08-.11.17-.43.55-.53.66-.1.11-.2.13-.37.04a4.6 4.6 0 0 1-2.3-2.01c-.17-.3.17-.28.5-.93.05-.11.03-.21-.02-.29l-.52-1.24c-.13-.33-.27-.28-.38-.29h-.32a.62.62 0 0 0-.45.21c-.15.17-.59.58-.59 1.41s.6 1.63.69 1.75c.08.11 1.18 1.81 2.87 2.53 1.07.46 1.49.5 2.02.42.33-.05 1-.41 1.14-.8.14-.4.14-.73.1-.8-.04-.08-.15-.12-.31-.2z"/></svg>{% endmacro %}
+{% macro wa_link(course_title='') -%}
+{%- if mgr.wa_digits -%}
+https://wa.me/{{ mgr.wa_digits }}?text={{ (('Здравствуйте! Вопрос по курсу «' ~ course_title ~ '»') if course_title else 'Здравствуйте! У меня вопрос по курсам') | urlencode }}
+{%- else -%}{{ mgr.wa_url }}{%- endif -%}
+{%- endmacro %}
+{% macro mgr_buttons(course_title='', variant='', title='💬 Написать менеджеру', note='') %}
+{% if mgr and (mgr.tg_url or mgr.wa_url) %}
+<div class="st-mgr {{ variant }}">
+  {% if variant == 'compact' %}<span class="st-mgr-label">💬 Менеджер:</span>
+  {% elif title %}<div class="st-mgr-title">{{ title }}</div>{% if note %}<div class="muted st-small st-mgr-note">{{ note }}</div>{% endif %}{% endif %}
+  <div class="st-mgr-btns">
+    {% if mgr.tg_url %}<a class="st-mgr-btn st-mgr-tg" href="{{ mgr.tg_url }}" target="_blank" rel="noopener" title="Telegram {{ mgr.tg_label }}">{{ tg_icon() }}<span>Telegram</span></a>{% endif %}
+    {% if mgr.wa_url %}<a class="st-mgr-btn st-mgr-wa" href="{{ wa_link(course_title) }}" target="_blank" rel="noopener" title="WhatsApp {{ mgr.wa_label }}">{{ wa_icon() }}<span>WhatsApp</span></a>{% endif %}
+  </div>
+</div>
+{% endif %}
+{% endmacro %}
+{% macro mgr_dock(course_title='') %}
+{% if mgr and (mgr.tg_url or mgr.wa_url) %}
+<div class="st-dock" id="st-dock" role="complementary" aria-label="Написать менеджеру">
+  <span class="st-dock-label">Написать<br>менеджеру</span>
+  {% if mgr.tg_url %}<a href="{{ mgr.tg_url }}" target="_blank" rel="noopener" class="st-dock-tg" aria-label="Написать менеджеру в Telegram" title="Telegram {{ mgr.tg_label }}">{{ tg_icon() }}</a>{% endif %}
+  {% if mgr.wa_url %}<a href="{{ wa_link(course_title) }}" target="_blank" rel="noopener" class="st-dock-wa" aria-label="Написать менеджеру в WhatsApp" title="WhatsApp {{ mgr.wa_label }}">{{ wa_icon() }}</a>{% endif %}
+</div>
+{% endif %}
+{% endmacro %}

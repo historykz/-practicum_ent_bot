@@ -1,0 +1,132 @@
+{% extends "base.html" %}
+{% block title %}{{ course.title }} — программа курса · {{ store.store_title or 'Smart ENT' }}{% endblock %}
+{% block page_title %}{{ course.title }}{% endblock %}
+{% block og_title %}{{ course.title }} — программа курса{% endblock %}
+{% block og_description %}{{ course.lessons_total }} уроков{% if course.trial_count %}, {{ course.trial_count }} пробных бесплатно{% endif %}. {{ course.description[:150] }}{% endblock %}
+{% block content %}
+{% from "_store_manager.html" import mgr_buttons with context %}
+{% set owned = course.access %}
+<p class="st-crumbs"><a href="/">Все курсы</a></p>
+{% if locked_id and not owned %}
+<div class="st-alert">🔒 Этот урок платный. Ниже в программе он подсвечен: его можно купить отдельно{% if not course.lesson_buyable %} в составе курса{% endif %} или открыть весь курс.</div>
+{% endif %}
+<div class="st-course">
+  <div class="st-course-main">
+    <h1>{{ course.title }}</h1>
+    {% if course.description %}<p class="st-lead">{{ course.description }}</p>{% endif %}
+    <div class="st-chips">
+      <span>📚 {{ plural(course.lessons_total, "урок", "урока", "уроков") }}</span>
+      <span>🗂 {{ plural(course.sections_count, "раздел", "раздела", "разделов") }}</span>
+      {% if course.video_count %}<span>🎬 {{ course.video_count }} с видео</span>{% endif %}
+      {% if course.test_count %}<span>📝 {{ course.test_count }} с тестами</span>{% endif %}
+      {% if course.trial_count %}<span class="st-chip-free">🆓 {{ plural(course.trial_count, "пробный", "пробных", "пробных") }}</span>{% endif %}
+    </div>
+
+    {% if not owned %}
+    <h2 class="st-h2">Как получить доступ</h2>
+    <div class="st-ways">
+      <div class="st-way st-way-free">
+        <div class="st-way-ico">🆓</div>
+        <b>Пробные уроки — бесплатно</b>
+        <p class="muted">{% if course.trial_count %}{{ plural(course.trial_count, "урок открыт", "урока открыты", "уроков открыты") }} сразу, без оплаты и регистрации. В программе они зелёные.{% else %}В этом курсе пробных уроков пока нет.{% endif %}</p>
+        {% if course.first_trial %}<a class="st-way-link" href="/learn/lesson/{{ course.first_trial }}">▶ Смотреть пробный урок</a>{% endif %}
+      </div>
+      <div class="st-way st-way-course">
+        <div class="st-way-ico">📦</div>
+        <b>Весь курс{% if course.buyable %} — {{ course.price_label }}{% endif %}</b>
+        <p class="muted">Все {{ plural(course.lessons_total, "урок", "урока", "уроков") }}, доступ {{ course.access_label }}. Самый выгодный вариант.</p>
+        {% if course.buyable and not course.pending %}<a class="st-way-link" href="/buy/{{ course.id }}">Купить курс →</a>
+        {% elif course.pending %}<span class="st-way-link">⏳ Ваш чек на проверке</span>{% endif %}
+      </div>
+      <div class="st-way st-way-lesson">
+        <div class="st-way-ico">🎯</div>
+        <b>Один урок{% if course.lesson_buyable %} — {% if course.lesson_price_from %}от {% endif %}{{ course.lesson_price_label }}{% endif %}</b>
+        {% if course.lesson_buyable %}
+        <p class="muted">Нужна одна тема? Найдите её в программе ниже и нажмите <b>«Купить урок»</b> на её карточке.</p>
+        <a class="st-way-link" href="#program">Открыть программу ↓</a>
+        {% else %}
+        <p class="muted">В этом курсе уроки отдельно не продаются, только весь курс.</p>
+        {% endif %}
+      </div>
+    </div>
+    {% endif %}
+  </div>
+
+  <aside class="st-buybox" id="buy">
+    {% if owned %}
+      <div class="st-owned-big">✅ Курс открыт<br><small>{{ owned.label }}</small></div>
+      {% set firstl = (course.sections[0].lessons[0].url_id if course.sections and course.sections[0].lessons else None) %}
+      {% if firstl %}<a class="btn btn-primary st-btn-big st-w100" href="/learn/lesson/{{ firstl }}">Начать с первого урока</a>{% endif %}
+      <a class="btn st-w100" href="#program">📋 Программа курса</a>
+      {% if course.buyable %}<a class="st-link-small" href="/buy/{{ course.id }}">Продлить доступ</a>{% endif %}
+    {% else %}
+      <div class="st-buybox-k">Весь курс</div>
+      {% if course.buyable %}
+        <div class="st-price st-price-big">{{ course.price_label }}<small>доступ {{ course.access_label }}</small></div>
+      {% else %}
+        <div class="st-price st-price-big"><small>Цена скоро появится</small></div>
+      {% endif %}
+      <ul class="st-buy-list">
+        <li>Все уроки курса: {{ course.lessons_total }}</li>
+        <li>Конспекты прямо на сайте</li>
+        {% if course.video_count %}<li>Видеоуроки</li>{% endif %}
+        {% if course.test_count %}<li>Тесты с сохранением результата</li>{% endif %}
+      </ul>
+      {% if course.pending %}
+        <div class="st-pending">⏳ Ваш чек за курс на проверке. Доступ откроется после проверки.</div>
+        <a class="btn st-w100" href="/my">Мои курсы</a>
+      {% elif course.buyable %}
+        <a class="btn btn-primary st-btn-big st-w100 st-btn-buy" href="/buy/{{ course.id }}">Купить весь курс</a>
+      {% endif %}
+      {% if course.lesson_buyable %}
+      <div class="st-or"><span>или</span></div>
+      <div class="st-buybox-k">Один урок — {% if course.lesson_price_from %}от {% endif %}{{ course.lesson_price_label }}</div>
+      <p class="muted st-small">Нажмите «Купить урок» на нужной теме в программе.</p>
+      <a class="btn st-w100" href="#program">📋 Выбрать урок в программе</a>
+      {% endif %}
+      {% if course.first_trial %}<a class="btn st-btn-ghost st-w100" href="/learn/lesson/{{ course.first_trial }}">▶ Пробный урок бесплатно</a>{% endif %}
+    {% endif %}
+    {{ mgr_buttons(course.title, 'st-mgr-box', '💬 Написать менеджеру', 'Вопросы о курсе и оплате — ответим в мессенджере') }}
+  </aside>
+</div>
+
+<section class="st-program" id="program">
+  <div class="st-prog-head">
+    <div class="st-prog-brand">Smart<b>ENT</b></div>
+    <h2 class="st-prog-title">{{ course.title }}</h2>
+    <div class="st-prog-sub">Программа курса · {{ plural(course.lessons_total, "тема", "темы", "тем") }}</div>
+    <div class="st-legend">
+      <span class="st-lg st-lg-free">🆓 Бесплатно — смотреть сразу</span>
+      {% if owned %}<span class="st-lg st-lg-open">✅ Открыто вам</span>{% else %}
+      <span class="st-lg st-lg-lock">🔒 Платно — {% if course.lesson_buyable %}купить урок {% if course.lesson_price_from %}от{% else %}за{% endif %} {{ course.lesson_price_label }} или {% endif %}весь курс</span>{% endif %}
+    </div>
+    {% if course.sections | length > 1 %}
+    <nav class="st-periods-nav">{% for sec in course.sections %}<a href="#period-{{ sec.id }}">{{ sec.title }}</a>{% endfor %}</nav>
+    {% endif %}
+  </div>
+  {% for sec in course.sections %}
+  <div class="st-period" id="period-{{ sec.id }}">
+    <div class="st-period-chip"><span>{{ sec.title }}</span></div>
+    <div class="st-prog-grid">
+      {% for l in sec.lessons %}
+      {% set is_open = owned or l.bought %}
+      {% set waiting = (course.pending_lessons is defined and l.url_id in course.pending_lessons) %}
+      <article class="st-topic{% if is_open %} st-topic-open{% elif l.trial %} st-topic-free{% else %} st-topic-lock{% endif %}{% if l.url_id == locked_id %} st-hl{% endif %}" id="topic-{{ l.url_id }}">
+        <span class="st-topic-n">{{ l.n }}</span>
+        {% if is_open or l.trial %}<a class="st-topic-t" href="/learn/lesson/{{ l.url_id }}">{{ l.title }}</a>
+        {% else %}<span class="st-topic-t">{{ l.title }}</span>{% endif %}
+        <div class="st-topic-meta">{% if l.has_video %}<span title="Есть видео">🎬 видео</span>{% endif %}{% if l.has_test %}<span title="Есть тест">📝 тест</span>{% endif %}</div>
+        <div class="st-topic-foot">
+          {% if is_open %}<a class="st-act st-act-open" href="/learn/lesson/{{ l.url_id }}">▶ Открыть</a>
+          {% elif l.trial %}<a class="st-act st-act-free" href="/learn/lesson/{{ l.url_id }}">🆓 Смотреть бесплатно</a>
+          {% elif waiting %}<span class="st-act st-act-wait">⏳ Чек на проверке</span>
+          {% elif l.buyable %}<a class="st-act st-act-buy" href="/buy/{{ course.id }}?lesson={{ l.url_id }}">🔒 Купить урок<span class="st-act-sep"> · </span><span class="st-act-price">{{ l.price_label }}</span></a>
+          {% else %}<a class="st-act st-act-lock" href="#buy">🔒 Только в курсе</a>{% endif %}
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+  </div>
+  {% endfor %}
+</section>
+{% endblock %}

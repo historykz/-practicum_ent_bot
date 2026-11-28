@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}{% if mode == 'signup' %}Регистрация{% else %}Вход{% endif %} — {{ store.store_title or 'Smart ENT' }}{% endblock %}
+{% block page_title %}{% if mode == 'signup' %}Регистрация{% else %}Вход{% endif %}{% endblock %}
+{% block content %}
+{% from "_store_manager.html" import mgr_buttons with context %}
+<div class="st-auth">
+  <div class="st-tabs">
+    <a href="/enter?next={{ next }}" class="{% if mode != 'signup' %}on{% endif %}">Вход</a>
+    <a href="/signup?next={{ next }}" class="{% if mode == 'signup' %}on{% endif %}">Регистрация</a>
+  </div>
+  {% if next.startswith('/buy/') and mode != 'signup' %}<p class="muted">Чтобы купить курс, войдите или зарегистрируйтесь. Это займёт минуту.</p>{% endif %}
+  {% if error %}<div class="st-alert st-alert-bad">{{ error }}</div>{% endif %}
+  <form method="post" action="{% if mode == 'signup' %}/signup{% else %}/enter{% endif %}" class="st-form">
+    <input type="hidden" name="next" value="{{ next }}">
+    {% if mode == 'signup' %}
+    <label>Имя<input type="text" name="name" value="{{ name }}" maxlength="60" autocomplete="name" required></label>
+    {% endif %}
+    <label>Номер телефона<input type="tel" name="phone" value="{{ phone }}" placeholder="+7 7__ ___ __ __" autocomplete="tel" inputmode="tel" required></label>
+    <label>Пароль<input type="password" name="password" minlength="8" autocomplete="{% if mode == 'signup' %}new-password{% else %}current-password{% endif %}" required></label>
+    {% if mode == 'signup' %}
+    <label>Пароль ещё раз<input type="password" name="password2" minlength="8" autocomplete="new-password" required></label>
+    <p class="muted st-small">Пароль не короче 8 символов. Запишите его: восстановить можно только через нас.</p>
+    {% endif %}
+    <button type="submit" class="btn btn-primary st-btn-big st-w100">{% if mode == 'signup' %}Зарегистрироваться{% else %}Войти{% endif %}</button>
+  </form>
+  {% if mode != 'signup' %}
+  {{ mgr_buttons('', '', 'Забыли пароль? Напишите менеджеру — пришлём новый') }}
+  {% endif %}
+</div>
+{% endblock %}

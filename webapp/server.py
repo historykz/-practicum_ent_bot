@@ -519,6 +519,11 @@ def static_version() -> str:
         return "0"
 
 
+def _store_mw():
+    from webapp import store as _store_web
+    return _store_web.store_middleware
+
+
 def create_app() -> web.Application:
     # Лимит намеренно небольшой: Railway обрывает долгие загрузки по таймауту прокси
     # (не настраивается из кода приложения), поэтому большому файлу лучше сразу
@@ -548,6 +553,8 @@ def create_app() -> web.Application:
         secure=_https or None,
         path="/",
     ))
+    # v104: витрина — после сессий (ей нужен вход и предпросмотр админа), до страниц
+    app.middlewares.append(_store_mw())
 
     aiohttp_jinja2.setup(
         app, loader=jinja2.FileSystemLoader(str(BASE_DIR / "templates"))
@@ -590,6 +597,8 @@ def create_app() -> web.Application:
     lesson_materials_web.register_routes(app)
     storage_web.register_routes(app)
     menu_web.register_routes(app)
+    from webapp import store as _store_web
+    _store_web.register_routes(app)      # v104: витрина
     app.on_startup.append(trash_web.start_purge_loop)
 
     return app

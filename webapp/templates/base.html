@@ -6,14 +6,15 @@
 <meta http-equiv="Cache-Control" content="no-store">
 <title>{% block title %}Smart ENT — подготовка к ЕНТ{% endblock %}</title>
 {# Превью ссылки в Telegram и мессенджерах: название, описание, картинка #}
-<meta property="og:site_name" content="SMART ЕНТ">
+<meta property="og:site_name" content="{% if store_mode %}{{ store.store_title }}{% else %}SMART ЕНТ{% endif %}">
 <meta property="og:type" content="{% block og_type %}website{% endblock %}">
 <meta property="og:title" content="{% block og_title %}SMART ЕНТ — подготовка к ЕНТ{% endblock %}">
 <meta property="og:description" content="{% block og_description %}Уроки, конспекты, интерактивные задания и тесты для подготовки к ЕНТ.{% endblock %}">
 <meta property="og:image" content="{{ site_base }}/static/og.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="stylesheet" href="/static/style.css?v={{ static_v }}">
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
+{% if store_mode %}<link rel="stylesheet" href="/static/store.css?v={{ static_v }}">{% endif %}
+{% if not store_mode %}<script src="https://telegram.org/js/telegram-web-app.js"></script>{% endif %}
 </head>
 <body>
 <script>
@@ -351,6 +352,7 @@
   try { tryAuth(1); } catch (e) { unveil(); if (S.log) S.log('js_error', 'auth: ' + e); }
 })();
 </script>
+{% if store_mode %}{% include "_store_top.html" %}{% else %}
 <header class="site-header">
   <div class="container header-inner">
     <a href="/" class="logo">📘 Smart ENT</a>
@@ -381,11 +383,12 @@
     </nav>
   </div>
 </header>
+{% endif %}
 
 {# Шапка мини-приложения: только название текущего раздела и кнопка «Назад».
    Крупные кнопки уехали в нижнее меню — сверху они налезали на системные
    кнопки Telegram «Закрыть» и «⋯» и обрезались в полноэкранном режиме. #}
-<div class="app-topbar">
+{% if not store_mode %}<div class="app-topbar">
   <div class="container app-topbar-inner">
     <button type="button" class="app-back" id="app-back" aria-label="Назад" hidden>‹</button>
     <div class="app-title">{% block page_title %}Smart ENT{% endblock %}</div>
@@ -401,6 +404,7 @@
     {% endif %}
   </div>
 </div>
+{% endif %}
 <div class="share-toast" id="share-toast" hidden></div>
 <script>
 (function () {
@@ -483,7 +487,7 @@
 </script>
 {% endif %}
 
-{% if not logged_in %}
+{% if not logged_in and not store_mode %}
 {# Гостю сайта — заметный вход. В мини-приложении вход идёт сам через Telegram. #}
 <div class="login-cta"><div class="container"><a class="btn btn-primary login-cta-btn" href="/login">ВОЙТИ В АККАУНТ</a></div></div>
 {% endif %}
@@ -546,12 +550,14 @@
 
 {# Закреплённое нижнее меню. Пять разделов — больше на телефон не помещается
    так, чтобы подписи оставались читаемыми. Админка живёт в «Профиле». #}
+{% if not store_mode %}
 <nav class="tabbar" id="tabbar">
   <a href="/learn" data-tab="learn"><span class="tab-ico">🎓</span><span class="tab-lbl">Обучение</span></a>
   <a href="/tests" data-tab="tests"><span class="tab-ico">📝</span><span class="tab-lbl">Тесты</span></a>
   <a href="/premium" data-tab="premium"><span class="tab-ico">💎</span><span class="tab-lbl">Premium</span></a>
   <a href="/cabinet" data-tab="cabinet"><span class="tab-ico">👤</span><span class="tab-lbl">Профиль</span></a>
 </nav>
+{% endif %}
 
 <div class="app-authing-veil">
   <div class="app-spinner"></div>
@@ -708,7 +714,7 @@
 })();
 </script>
 
-<div class="site-brand" id="seBrand">SMART ЕНТ</div>
+{% if not store_mode %}<div class="site-brand" id="seBrand">SMART ЕНТ</div>{% endif %}
 <script>
 (function () {
   var el = document.getElementById('seBrand'), t = [], timer = null, busy = false;
@@ -736,10 +742,12 @@
   });
 })();
 </script>
+{% if store_mode %}{% include "_store_footer.html" %}{% else %}
 <footer class="site-footer">
   <div class="container">
     <p>Smart ENT — онлайн-школа подготовки к ЕНТ. Бот: <a href="https://t.me/{{ bot_username }}" target="_blank" rel="noopener">@{{ bot_username }}</a></p>
   </div>
 </footer>
+{% endif %}
 </body>
 </html>

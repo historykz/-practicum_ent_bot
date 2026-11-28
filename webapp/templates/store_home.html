@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}{{ store.store_title or 'Smart ENT' }} — курсы подготовки к ЕНТ{% endblock %}
+{% block page_title %}{{ store.store_title or 'Smart ENT' }}{% endblock %}
+{% block og_title %}{{ store.store_title or 'Smart ENT' }} — курсы подготовки к ЕНТ{% endblock %}
+{% block og_description %}{{ store.store_tagline }}. Пробные уроки бесплатно.{% endblock %}
+{% block content %}
+{% from "_store_manager.html" import mgr_buttons with context %}
+{% set first_trial = (courses | selectattr('first_trial') | list | first) %}
+<section class="st-hero">
+  <p class="st-eyebrow">Подготовка к ЕНТ онлайн</p>
+  <h1>{{ store.store_tagline }}</h1>
+  <p class="st-lead">{{ store.store_about }}</p>
+  <div class="st-hero-actions">
+    <a class="btn btn-primary st-btn-big" href="#courses">Выбрать курс</a>
+    {% if first_trial %}<a class="btn st-btn-big st-btn-ghost" href="/learn/lesson/{{ first_trial.first_trial }}">▶ Пробный урок бесплатно</a>{% endif %}
+  </div>
+  <div class="st-stats">
+    <div><b>{{ courses | length }}</b><span>{{ plural(courses | length, "курс", "курса", "курсов").split(" ",1)[1] }}</span></div>
+    {% set _lt = courses | sum(attribute='lessons_total') %}<div><b>{{ _lt }}</b><span>{{ plural(_lt, "урок", "урока", "уроков").split(" ",1)[1] }}</span></div>
+    {% set _tc = courses | sum(attribute='trial_count') %}<div><b>{{ _tc }}</b><span>{{ plural(_tc, "пробный", "пробных", "пробных").split(" ",1)[1] }} бесплатно</span></div>
+  </div>
+</section>
+
+<section id="courses" class="st-section">
+  <h2 class="st-h2">Курсы</h2>
+  {% if not courses %}
+    <p class="muted">Курсы скоро появятся.</p>
+  {% endif %}
+  <div class="st-grid">
+    {% for c in courses %}
+    {% set t = c.title | lower %}
+    <article class="st-card">
+      <a class="st-cover{% if not c.cover_url %} st-cover-{{ loop.index0 % 4 }}{% endif %}" href="/course/{{ c.id }}"
+         {% if c.cover_url %}style="background-image:url('{{ c.cover_url }}')"{% endif %}>
+        {% if not c.cover_url %}<span class="st-cover-emoji">{% if 'хими' in t %}⚗️{% elif 'математ' in t %}📐{% elif 'конспект' in t %}📘{% elif 'истори' in t %}📜{% else %}🎓{% endif %}</span>{% endif %}
+        {% if c.trial_count %}<span class="st-badge st-badge-free st-cover-badge">🆓 {{ plural(c.trial_count, "пробный", "пробных", "пробных") }}</span>{% endif %}
+      </a>
+      <div class="st-card-body">
+        <h3><a href="/course/{{ c.id }}">{{ c.title }}</a></h3>
+        {% if c.description %}<p class="muted st-clamp">{{ c.description }}</p>{% endif %}
+        <div class="st-chips">
+          <span>📚 {{ plural(c.lessons_total, "урок", "урока", "уроков") }}</span>
+          {% if c.lesson_buyable %}<span>🎯 урок отдельно {% if c.lesson_price_from %}от {% endif %}{{ c.lesson_price_label }}</span>{% endif %}
+          {% if c.video_count %}<span>🎬 {{ c.video_count }} с видео</span>{% endif %}
+          {% if c.test_count %}<span>📝 {{ c.test_count }} с тестами</span>{% endif %}
+        </div>
+        <div class="st-card-foot">
+          {% if c.access %}
+            <span class="st-owned">✅ Курс открыт {{ c.access.label }}</span>
+            <a class="btn btn-primary" href="/course/{{ c.id }}">Продолжить</a>
+          {% else %}
+            <div class="st-price">{% if c.buyable %}{{ c.price_label }}<small>доступ {{ c.access_label }}</small>{% else %}<small>Цена скоро</small>{% endif %}</div>
+            <div class="st-card-btns">
+              {% if c.first_trial %}<a class="btn st-btn-ghost" href="/learn/lesson/{{ c.first_trial }}">Попробовать</a>{% endif %}
+              <a class="btn btn-primary" href="/course/{{ c.id }}">Подробнее</a>
+            </div>
+          {% endif %}
+        </div>
+        <a class="st-prog-link" href="/course/{{ c.id }}#program">📋 Программа курса: все темы по разделам →</a>
+        {{ mgr_buttons(c.title, 'compact') }}
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="st-section">
+  <h2 class="st-h2">Как купить курс</h2>
+  <ol class="st-steps">
+    <li><b>Попробуйте бесплатно</b><span class="muted">Пробные уроки открыты сразу: конспект, видео, задания и тест.</span></li>
+    <li><b>Оплатите через Kaspi</b><span class="muted">Весь курс или один нужный урок. Зарегистрируйтесь по номеру телефона, переведите сумму и прикрепите чек.</span></li>
+    <li><b>Учитесь</b><span class="muted">Как только мы проверим оплату, все уроки курса откроются в «Мои курсы».</span></li>
+  </ol>
+</section>
+
+<section class="st-section st-faq">
+  <h2 class="st-h2">Вопросы</h2>
+  <details><summary>Нужен ли Telegram?</summary><p class="muted">Нет. Всё на этом сайте: вход по номеру телефона и паролю.</p></details>
+  <details><summary>Сколько действует доступ?</summary><p class="muted">Срок указан у каждого курса. Продлить можно так же: оплатить и прикрепить чек.</p></details>
+  <details><summary>Как быстро откроется курс?</summary><p class="muted">После проверки чека. Статус заявки виден в разделе «Мои курсы».</p></details>
+  {% if mgr.tg_url or mgr.wa_url %}<details open><summary>Остались вопросы?</summary>{{ mgr_buttons('', '', 'Напишите менеджеру — ответим про курсы и оплату', '') }}</details>{% endif %}
+</section>
+{% endblock %}

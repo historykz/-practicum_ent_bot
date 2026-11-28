@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}Оплата — {% if lesson %}урок «{{ lesson.title }}»{% else %}{{ course.title }}{% endif %}{% endblock %}
+{% block page_title %}Оплата курса{% endblock %}
+{% block content %}
+{% from "_store_manager.html" import mgr_buttons with context %}
+<p class="st-crumbs"><a href="/">Все курсы</a> &rarr; <a href="/course/{{ course.id }}">{{ course.title }}</a></p>
+<h1>{% if lesson %}Покупка одного урока{% else %}Оплата всего курса{% endif %}</h1>
+{% if error %}<div class="st-alert st-alert-bad">{{ error }}</div>{% endif %}
+<div class="st-checkout">
+  {% set price_label = lesson.price_label if lesson else course.price_label %}
+  {% set pend = lesson.pending if lesson else course.pending %}
+  <div class="st-sum">
+    {% if lesson %}
+    <div class="muted">Урок</div><div><b>№{{ lesson.n }}. {{ lesson.title }}</b></div>
+    <div class="muted">Раздел</div><div>{{ lesson.section_title }}</div>
+    <div class="muted">Курс</div><div>{{ course.title }}</div>
+    <div class="muted">Сумма</div><div class="st-price">{{ lesson.price_label }}</div>
+    <div class="muted">Доступ</div><div>к этому уроку, {{ course.access_label }}</div>
+    {% else %}
+    <div class="muted">Курс</div><div><b>{{ course.title }}</b></div>
+    <div class="muted">Что входит</div><div>все {{ plural(course.lessons_total, "урок", "урока", "уроков") }}</div>
+    <div class="muted">Сумма</div><div class="st-price">{{ course.price_label }}</div>
+    <div class="muted">Доступ</div><div>{{ course.access_label }}</div>
+    {% endif %}
+  </div>
+  {% if lesson %}
+  <div class="st-compare">
+    <div><b>Вы покупаете один урок.</b> В нём {% if lesson.has_note %}конспект{% endif %}{% if lesson.has_video %}{% if lesson.has_note %}, {% endif %}видео{% endif %}{% if lesson.has_test %}{% if lesson.has_note or lesson.has_video %}, {% endif %}тест{% endif %}{% if not (lesson.has_note or lesson.has_video or lesson.has_test) %}материалы урока{% endif %}. Остальные уроки курса останутся закрытыми.</div>
+    {% if course.buyable %}<div class="st-compare-alt">Нужно больше тем? <b>Весь курс — {{ course.price_label }}</b> за {{ plural(course.lessons_total, "урок", "урока", "уроков") }}. <a href="/buy/{{ course.id }}">Купить весь курс →</a></div>{% endif %}
+  </div>
+  {% endif %}
+  {% if course.access and not lesson %}<div class="st-alert">✅ Курс уже открыт {{ course.access.label }}. Оплата продлит доступ.</div>{% endif %}
+  {% if pend %}<div class="st-pending">⏳ Заявка №{{ pend.id }} уже на проверке. Если отправили не тот чек, прикрепите правильный: заменим.</div>{% endif %}
+
+  <ol class="st-paysteps">
+    <li>
+      <b>Переведите {{ price_label }} на Kaspi</b>
+      <p class="muted">{{ store.store_pay_note }}</p>
+      {% if kaspi.any %}
+      {% if kaspi.card %}
+      <div class="st-kaspi">
+        <div><span>Карта Kaspi Gold</span><b id="kaspi-card">{{ kaspi.card_label }}</b></div>
+        <button type="button" class="btn btn-small" data-copy="#kaspi-card" data-copy-text="{{ kaspi.card }}">Скопировать</button>
+      </div>
+      {% endif %}
+      {% if kaspi.link %}<a class="btn btn-primary st-btn-big st-w100 st-kaspi-link" href="{{ kaspi.link }}" target="_blank" rel="noopener">Оплатить в приложении Kaspi ↗</a>{% endif %}
+      {% else %}
+      <div class="st-alert st-alert-bad">Реквизиты для оплаты ещё не указаны. Напишите менеджеру, он подскажет, как оплатить.</div>
+      {{ mgr_buttons(course.title, '', '') }}
+      {% endif %}
+    </li>
+    <li><b>Сохраните чек</b><p class="muted">В Kaspi откройте перевод и нажмите «Поделиться» или сделайте снимок экрана.</p></li>
+    <li>
+      <b>Прикрепите чек и отправьте</b>
+      <form method="post" action="/buy/{{ course.id }}{% if lesson %}?lesson={{ lesson.id }}{% endif %}" enctype="multipart/form-data" class="st-form">
+        {% if lesson %}<input type="hidden" name="lesson_id" value="{{ lesson.id }}">{% endif %}
+        <label class="st-file">
+          <input type="file" name="receipt" accept="image/*,application/pdf" required>
+          <span>📎 Выбрать фото или PDF чека</span>
+        </label>
+        <label>Комментарий (необязательно)
+          <textarea name="note" rows="2" maxlength="500" placeholder="Например: оплатила с номера мамы"></textarea>
+        </label>
+        <button type="submit" class="btn btn-primary st-btn-big st-w100">Отправить чек</button>
+        <p class="muted st-small">Мы проверим оплату и откроем {% if lesson %}урок{% else %}курс{% endif %}. Статус видно в «Мои курсы».</p>
+      </form>
+    </li>
+  </ol>
+  {{ mgr_buttons(course.title, 'st-mgr-box', '💬 Не получается оплатить? Напишите менеджеру') }}
+</div>
+<script>
+(function () {
+  document.querySelectorAll('[data-copy]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var el = document.querySelector(b.getAttribute('data-copy'));
+      var text = b.getAttribute('data-copy-text') || (el ? el.textContent.trim() : '');
+      var done = function () { b.textContent = 'Скопировано ✓'; setTimeout(function () { b.textContent = 'Скопировать'; }, 1600); };
+      if (navigator.clipboard && navigator.clipboard.writeText) { window.__seShareCopy = true; navigator.clipboard.writeText(text).then(done, function () {}); window.__seShareCopy = false; }
+    });
+  });
+  var f = document.querySelector('.st-file input');
+  if (f) f.addEventListener('change', function () {
+    var s = f.parentNode.querySelector('span');
+    if (f.files && f.files[0]) s.textContent = '📎 ' + f.files[0].name;
+  });
+})();
+</script>
+{% endblock %}

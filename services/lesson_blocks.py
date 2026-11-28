@@ -74,6 +74,10 @@ def student_blocks(lesson_id: int, is_admin: bool = False, tg_id: Optional[int] 
     import utils as _utils
     user = _utils.get_user_by_tg(tg_id) if tg_id else None
     premium = bool(user) and _utils.is_premium(user["id"])
+    from services import store_service as _store
+    if _store.active():
+        # Витрина (v104): Premium здесь не продаётся — задания открывает покупка курса или урока
+        premium = _store.paid_for_lesson(lesson_id, tg_id)
     out = []
     for b in list_blocks(lesson_id):
         if b["kind"] == "interactive":

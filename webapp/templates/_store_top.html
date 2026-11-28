@@ -1,0 +1,20 @@
+{# Шапка витрины (v104): своя, без Telegram и разделов Smart ENT #}
+{% if store_preview %}
+<div class="st-preview">👀 Предпросмотр витрины. Так её видит покупатель (вы админ, но платные уроки здесь закрыты, как у всех).
+  <a href="/admin/store/preview?off=1">Выключить</a></div>
+{% endif %}
+<header class="st-header">
+  <div class="container st-header-inner">
+    <a href="/" class="st-logo"><span class="st-logo-mark">S</span><span>{{ store.store_title or 'Smart ENT' }}</span></a>
+    <nav class="st-nav">
+      <a href="/#courses">Курсы</a>
+      {% if store_user %}
+        <a href="/my" class="st-nav-my">Мои курсы</a>
+        <a href="/store/logout" class="st-nav-out" title="Выйти">Выйти</a>
+      {% else %}
+        <a href="/enter">Войти</a>
+        <a href="/signup" class="st-nav-cta">Регистрация</a>
+      {% endif %}
+    </nav>
+  </div>
+</header>

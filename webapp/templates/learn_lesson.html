@@ -6,14 +6,19 @@
 {% block og_description %}{% if free_view %}🆓 Бесплатный урок «{{ subject.title }}»: конспект, задания и тест открываются сразу на сайте, без регистрации.{% else %}{{ lesson.description or ('Урок по предмету «' ~ subject.title ~ '» в SMART ЕНТ') }}{% endif %}{% endblock %}
 {% block content %}
 
+{% if store_mode %}
+<p class="st-crumbs"><a href="/">Все курсы</a> &rarr; <a href="/course/{{ store_course_id or subject.id }}">{{ subject.title }}</a>
+  {% if store_trial %}<span class="st-badge st-badge-free">пробный урок</span>{% endif %}</p>
+{% else %}
 <p>
   <a href="/learn">Все предметы</a> &rarr;
   <a href="/learn/{{ subject.id }}">{{ subject.title }}</a>
 </p>
+{% endif %}
 <h1>{{ lesson.title }}</h1>
 {% if lesson.description %}<p class="muted">{{ lesson.description }}</p>{% endif %}
 
-{% if logged_in %}
+{% if logged_in and not store_mode %}
 {# ⭐️ Избранные уроки: звезда у любого урока, в том числе платного или закрытого, чтобы вернуться к нему позже #}
 <div class="fav-row" style="justify-content:flex-start;margin:0 0 10px;">
   <button type="button" class="fav-btn" data-lfav="{{ lesson.url_id or lesson.id }}">☆ В избранное</button>
@@ -153,7 +158,7 @@
   {% for src in conspect_pages %}
   <div class="conspect-page"><img src="{{ src }}" alt="Страница конспекта {{ loop.index }}" loading="lazy" draggable="false"></div>
   {% endfor %}
-  {% if logged_in %}<p class="muted note-tg-hint"><button type="button" class="btn btn-small" data-send-note="{{ lesson.url_id or lesson.id }}"
+  {% if logged_in and not store_mode %}<p class="muted note-tg-hint"><button type="button" class="btn btn-small" data-send-note="{{ lesson.url_id or lesson.id }}"
      data-label="📩 Получить конспект в Telegram">📩 Получить конспект в Telegram</button></p>
   <p class="muted note-owner-note" id="note-result-{{ lesson.url_id or lesson.id }}"></p>{% endif %}
 </section>
@@ -177,7 +182,7 @@
 
 {# Видео без конспекта: своя кнопка. Уходит в Telegram с запретом на
    пересылку и сохранение. #}
-{% if lesson.video_file_id and not has_note and logged_in %}
+{% if lesson.video_file_id and not has_note and logged_in and not store_mode %}
 <section class="note-tg-card">
   <div class="note-tg-emoji">🎬</div>
   <h2>Видео урока — в Telegram</h2>
@@ -230,8 +235,13 @@
       {% if b.body %}<p class="muted">{{ b.body }}</p>{% endif %}
       {% if b.ia_state == 'premium' %}
       <div class="ia-locked"><b>🔒 {{ b.task_title }}</b>
+        {% if store_mode %}
+        <p class="muted">Это задание откроется после покупки курса или этого урока.</p>
+        <a class="btn btn-primary st-btn-buy" href="/course/{{ store_course_id or subject.id }}#program">Посмотреть варианты покупки</a>
+        {% else %}
         <p class="muted">Это интерактивное задание доступно с Premium.</p>
         <a class="btn btn-primary" href="/premium">💎 Подключить Premium</a>
+        {% endif %}
       </div>
       {% else %}
       <div class="ia-embed" data-task="{{ b.task_id }}" data-lesson="{{ blocks_lesson_id }}" data-height="{{ b.task_height or 520 }}"
@@ -285,7 +295,11 @@
     </script>
   {% elif test_info.guest %}
     <a class="btn btn-primary" href="/learn/lesson/{{ lesson.url_id or lesson.id }}/test">📝 Пройти тест</a>
+    {% if store_mode %}
+    <p class="muted">Это пробный урок: тест можно пройти сразу, результат не сохраняется.</p>
+    {% else %}
     <p class="muted">Можно без входа. Чтобы результат сохранился, <a href="/login?next=/learn/lesson/{{ lesson.url_id or lesson.id }}">войдите в аккаунт</a>.</p>
+    {% endif %}
   {% else %}
     <a class="btn btn-primary" href="/learn/lesson/{{ lesson.url_id or lesson.id }}/test">Пройти тест</a>
   {% endif %}
@@ -296,6 +310,33 @@
 </section>
 {% endif %}
 
+{% endif %}
+
+{% if store_mode and store_course %}
+{# Витрина: в конце урока — путь дальше. На пробном уроке — купить курс. #}
+<section class="st-next">
+  {% if store_trial %}
+  <div class="st-next-ico">🎓</div>
+  <h2>Понравился урок? Откройте весь курс</h2>
+  <p class="muted">В курсе «{{ store_course.title }}» {{ plural(store_course.lessons_total, "урок", "урока", "уроков") }}{% if store_course.video_count %}, {{ store_course.video_count }} с видео{% endif %}{% if store_course.test_count %}, {{ store_course.test_count }} с тестами{% endif %}. Доступ {{ store_course.access_label }}.</p>
+  <div class="st-next-actions">
+    {% if store_course.buyable %}<a class="btn btn-primary st-btn-buy" href="/buy/{{ store_course.id }}">Купить курс · {{ store_course.price_label }}</a>{% endif %}
+    <a class="btn" href="/course/{{ store_course.id }}#program">📋 Программа курса</a>
+  </div>
+  {% elif store_lesson_only %}
+  <div class="st-next-ico">🎯</div>
+  <h2>Этот урок куплен</h2>
+  <p class="muted">Остальные уроки курса «{{ store_course.title }}» можно купить по одному{% if store_course.lesson_buyable %} ({% if store_course.lesson_price_from %}от {% endif %}{{ store_course.lesson_price_label }} за урок){% endif %} или весь курс сразу.</p>
+  <div class="st-next-actions">
+    {% if store_course.buyable %}<a class="btn btn-primary st-btn-buy" href="/buy/{{ store_course.id }}">Весь курс · {{ store_course.price_label }}</a>{% endif %}
+    <a class="btn" href="/course/{{ store_course.id }}#program">📋 Программа курса</a>
+  </div>
+  {% else %}
+  <div class="st-next-actions"><a class="btn" href="/course/{{ store_course.id }}#program">📋 Программа курса</a></div>
+  {% endif %}
+  {% from "_store_manager.html" import mgr_buttons with context %}
+  {{ mgr_buttons(store_course.title, 'st-mgr-center', 'Вопросы по уроку или курсу? Напишите менеджеру') }}
+</section>
 {% endif %}
 
 {% include "_screen_protect.html" %}
