@@ -405,6 +405,11 @@ async def send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> None
     test = get_test(attempt["test_id"])
     if not test:
         return
+    if attempt.get("access_id"):
+        # v111: тест по доступу (канал/ссылка) — срок, время на попытку, участие в канале
+        from services import channel_tests as _ct
+        if not await _ct.guard(bot, attempt, chat_id):
+            return
     try:
         qids: list[int] = json.loads(attempt["question_order"] or "[]")
     except (ValueError, TypeError):
@@ -443,6 +448,18 @@ async def send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> None
         q.get("text") or "", options, n, total, lang)
     protected = bool(test.get("is_private") or test.get("is_paid"))
     sent_ids: list[int] = []
+    # v111: вопрос картинкой с персональным водяным знаком, в опросе — только буквы
+    from services import channel_tests as _ct
+    img_mode = _ct.attempt_format(attempt, test) == "image"
+    if img_mode:
+        from services.question_image import letter as _letter
+        extra_text, lettered = None, True
+        poll_opts = [_letter(i) for i in range(len(options))]
+        if lang == "kz":
+            poll_q = "Барлық дұрыс жауаптарды таңдаңыз:" if is_multi else "Дұрыс жауапты таңдаңыз:"
+        else:
+            poll_q = "Выберите все правильные ответы:" if is_multi else "Выберите правильный ответ:"
+        u_w = db.fetchone("SELECT tg_id, username FROM users WHERE id=?", (attempt["user_id"],)) or {}
 
     header = t("question_progress", lang, n=n, total=total, sec=seconds)
     try:
@@ -455,7 +472,21 @@ async def send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> None
         # Картинка: прикреплённая (с водяным знаком для защищённых тестов)
         # или авто-рендер формул
         photo = q.get("photo_file_id") or q.get("image_file_id")
-        if photo:
+        if photo and img_mode:
+            # Картинка-контекст (из ZIP) — первой, с тем же плотным знаком
+            from aiogram.types import BufferedInputFile as _BIF
+            from services import question_image as _qi
+            from services import watermark_service as _wm
+            try:
+                raw = await _wm.download_photo(bot, photo)
+                marked = await asyncio.to_thread(_qi.watermark_photo, raw, u_w.get("username") or "",
+                                                 u_w.get("tg_id") or 0)
+                pm = await bot.send_photo(chat_id=chat_id, photo=_BIF(marked, filename="c.jpg"), protect_content=True)
+            except Exception as e:
+                logger.warning("картинка вопроса %s со знаком: %s", qid, e)
+                pm = await bot.send_photo(chat_id=chat_id, photo=photo, protect_content=True)
+            sent_ids.append(pm.message_id)
+        elif photo:
             pm = None
             if protected:
                 try:
@@ -478,8 +509,16 @@ async def send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> None
                     pm = None
             if pm is not None:
                 sent_ids.append(pm.message_id)
-        else:
+        elif not img_mode:
             await _maybe_render_math(bot, chat_id, q.get("text") or "")
+
+        if img_mode:
+            from aiogram.types import BufferedInputFile as _BIF
+            from services import question_image as _qi
+            img = await asyncio.to_thread(_qi.render_question, q.get("text") or "", [o.get("text") or "" for o in options],
+                                          n, total, u_w.get("username") or "", u_w.get("tg_id") or 0)
+            m = await bot.send_photo(chat_id=chat_id, photo=_BIF(img, filename="q.jpg"), protect_content=True)
+            sent_ids.append(m.message_id)
 
         if extra_text:
             m = await bot.send_message(chat_id=chat_id, text=extra_text,
@@ -551,8 +590,8 @@ async def send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> None
         "question_id": qid,
         "option_order": [o["id"] for o in options],
         "correct_ids": [options[i]["id"] for i in correct_positions],
-        "labels": [chr(ord("A") + i) if lettered else poll_opts[i]
-                   for i in range(len(options))],
+        "labels": (list(poll_opts) if img_mode else
+                   [chr(ord("A") + i) if lettered else poll_opts[i] for i in range(len(options))]),
         "is_multi": is_multi,
         "explanation": (q.get("explanation") or "").strip(),
         "protected": protected,
@@ -563,6 +602,10 @@ async def send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> None
     # v110: та же запись в базе — после перезапуска бота ответ на этот вопрос не пропадёт
     from services import poll_routes as _pr
     _pr.save(poll_msg.poll.id, "private", _poll_map[poll_msg.poll.id])
+    if img_mode:
+        # v111: вопросы картинками удаляются из переписки через 24 часа (результаты остаются)
+        from datetime import timedelta as _td
+        _ct.schedule_delete(chat_id, sent_ids, _ct.now() + _td(hours=_ct.DELETE_AFTER_HOURS))
     _active_messages[attempt_id] = (chat_id, poll_msg.message_id)
     if protected:
         # Защищённые тесты: все сообщения вопроса удалим после завершения
@@ -1036,6 +1079,13 @@ async def finalize_attempt(bot: Bot, attempt_id: int, chat_id: int,
                          test['id'], attempt_dict['user_id'], correct)
     except Exception as e:
         logger.warning("Не удалось сохранить в test_statistics: %s", e, exc_info=True)
+
+    if attempt.get("access_id"):
+        # v111: тест по доступу (канал/ссылка) — свой итог: баллы, время, попытка, место в рейтинге
+        _private_poll_msgs.pop(attempt_id, None)
+        from services import channel_tests as _ct
+        await _ct.send_result(bot, attempt_id, chat_id, aborted=aborted)
+        return
 
     lang = attempt["language"] or "ru"
 

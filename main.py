@@ -139,6 +139,9 @@ async def main() -> None:
     # Группа стала супергруппой → новый ID: обновить везде и повторить запрос
     from services.chat_migration import ChatMigrationMiddleware
     bot.session.middleware(ChatMigrationMiddleware())
+    # v111: цвета кнопок по правилам админа (Админ-панель → «🎨 Цвета кнопок»)
+    from services.button_colors import ButtonColorMiddleware
+    bot.session.middleware(ButtonColorMiddleware())
     dp = Dispatcher()
 
     # Глобальный обработчик ошибок — снимает «загрузку» и не даёт боту падать
@@ -213,6 +216,10 @@ async def main() -> None:
     dp.include_router(_sub_gate.router)       # обязательная подписка в группах: админка и «Проверить подписку»
     from handlers import census as _census
     dp.include_router(_census.router)          # v109: честный подсчёт пользователей
+    from handlers import button_colors_admin as _button_colors_admin
+    dp.include_router(_button_colors_admin.router)   # v111: цвета кнопок
+    from handlers import channel_tests as _channel_tests
+    dp.include_router(_channel_tests.router)   # v111: доступ к тесту по каналу / ссылке, вопросы картинками
     from handlers import results_export as _results_export
     dp.include_router(_results_export.router)  # v109: результаты тестов и разделов в Excel
     from handlers import store_admin as _store_admin
@@ -342,6 +349,10 @@ async def main() -> None:
     # только растёт, особенно после каждого перезапуска бота
     from services import stats_service as _sts
     asyncio.create_task(_sts.stale_attempts_loop())
+
+    # v111: доступ к тестам по каналу — закрытие по сроку, время на попытку, удаление вопросов через 24 ч
+    from services import channel_tests as _cts
+    asyncio.create_task(_cts.loop(bot))
 
     # v110: тесты в личке, оборванные перезапуском, продолжаем с того же вопроса
     from services import test_runner as _trn

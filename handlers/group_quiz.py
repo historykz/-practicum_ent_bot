@@ -52,6 +52,19 @@ async def on_my_chat_member(event: ChatMemberUpdated, bot: Bot):
         await sub_gate.on_bot_status(bot, event)
     except Exception as e:
         log.warning("обязательная подписка (статус бота): %s", e)
+    if chat.type == "channel":
+        # v111: бот стал админом канала — канал появится в списке для «доступа по каналу»
+        try:
+            from services import channel_tests as _ctc
+            st = event.new_chat_member.status
+            if st in ("administrator", "creator"):
+                _ctc.upsert_channel(chat.id, chat.title or "", getattr(chat, "username", "") or "",
+                                    event.from_user.id if event.from_user else None)
+            elif st in ("left", "kicked", "member"):
+                _ctc.forget_channel(chat.id)
+        except Exception as e:
+            log.warning("канал %s: %s", chat.id, e)
+        return
     if chat.type == "private":
         # v109: человек заблокировал бота (kicked) или снова запустил (member) — Telegram сообщает сам
         try:

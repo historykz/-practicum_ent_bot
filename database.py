@@ -3581,6 +3581,70 @@ def init_db() -> None:
         except Exception:
             pass
 
+        # --- v111: доступ к тесту по каналу или по ссылке, вопросы картинками (services/channel_tests.py) ---
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS test_access (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                test_id INTEGER NOT NULL,
+                kind TEXT NOT NULL DEFAULT 'channel',      -- channel | all
+                channel_id INTEGER,
+                channel_title TEXT DEFAULT '',
+                fmt TEXT DEFAULT 'text',                   -- text | image
+                period TEXT DEFAULT 'forever',             -- 1h | 24h | day | custom | forever
+                start_at TEXT,                             -- UTC, NULL — сразу
+                end_at TEXT,                               -- UTC, NULL — бессрочно
+                attempts INTEGER DEFAULT 1,                -- 0 — без ограничений
+                attempt_minutes INTEGER DEFAULT 0,         -- 0 — без ограничения времени
+                mistakes TEXT DEFAULT 'allow',             -- allow | deny | timed | after_end
+                mistakes_minutes INTEGER DEFAULT 0,
+                status TEXT DEFAULT 'draft',               -- draft | active | closed
+                code TEXT UNIQUE,
+                post_chat_id INTEGER,
+                post_message_id INTEGER,
+                created_by INTEGER,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                closed_at TEXT
+            )
+        """)
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_test_access_test ON test_access(test_id)")
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS access_channels (
+                chat_id INTEGER PRIMARY KEY,
+                title TEXT DEFAULT '',
+                username TEXT DEFAULT '',
+                added_by INTEGER,
+                added_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS test_access_extra (
+                access_id INTEGER NOT NULL,
+                tg_id INTEGER NOT NULL,
+                extra INTEGER DEFAULT 0,
+                PRIMARY KEY (access_id, tg_id)
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS bot_msg_cleanup (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                delete_at TEXT NOT NULL
+            )
+        """)
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_bot_msg_cleanup_at ON bot_msg_cleanup(delete_at)")
+        for _sql in (
+            "ALTER TABLE tests ADD COLUMN question_format TEXT DEFAULT 'text'",   # text | image
+            "ALTER TABLE test_attempts ADD COLUMN access_id INTEGER",
+            "ALTER TABLE test_attempts ADD COLUMN ct_deadline_at TEXT",
+            "ALTER TABLE test_attempts ADD COLUMN end_reason TEXT",              # time | closed | left
+            "CREATE INDEX IF NOT EXISTS idx_attempts_access ON test_attempts(access_id)",
+        ):
+            try:
+                cur.execute(_sql)
+            except Exception:
+                pass
+
         # «Копия изменена» — триггеры: ловят любую правку (сайт, бот, импорт)
         # без правок в каждом обработчике. Создаются последними, после всех ALTER.
         try:
