@@ -196,16 +196,20 @@ def subscription_kb(channel: str, lang: str, action_callback: str) -> InlineKeyb
 
 # ---------- Вопрос с вариантами ----------
 
-def question_controls_kb(attempt_id: int, question_id: int, lang: str) -> InlineKeyboardMarkup:
+def question_controls_kb(attempt_id: int, question_id: int, lang: str,
+                         allow_pause: bool = True) -> InlineKeyboardMarkup:
     """Управление тестом над родным опросом: пауза, апелляция, стоп.
 
     Варианты ответа здесь не выбираются — для этого сам Telegram Poll.
+    v112: в тесте по доступу (канал/ссылка) паузы нет — только апелляция и стоп,
+    чтобы нельзя было остановить время и искать ответы.
     """
     kb = InlineKeyboardBuilder()
-    kb.button(text=t("btn_pause_test", lang), callback_data=f"tpz:{attempt_id}")
+    if allow_pause:
+        kb.button(text=t("btn_pause_test", lang), callback_data=f"tpz:{attempt_id}")
     kb.button(text=t("btn_appeal", lang), callback_data=f"tap:{attempt_id}:{question_id}")
     kb.button(text=t("btn_stop_test", lang), callback_data=f"abort:{attempt_id}")
-    kb.adjust(2, 1)
+    kb.adjust(2, 1) if allow_pause else kb.adjust(2)
     return kb.as_markup()
 
 
@@ -430,7 +434,7 @@ def admin_menu_kb(lang: str, tg_id: int = None) -> InlineKeyboardMarkup:
         kb.button(text="🏠 Главное меню бота", callback_data="mmadm:menu")
         kb.button(text="🛒 Витрина", callback_data="stm:home")
         kb.button(text="🎨 Фон сайта", callback_data="sbg:home")
-        kb.button(text="🎨 Цвета кнопок", callback_data="bc:home")
+        kb.button(text="🎨 Цвета кнопок", callback_data="btc:home")
 
     kb.button(text=t("btn_back", lang), callback_data="m:menu")
     kb.adjust(2)

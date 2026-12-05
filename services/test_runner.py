@@ -465,7 +465,8 @@ async def send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> None
     try:
         m = await bot.send_message(
             chat_id=chat_id, text=header, parse_mode="HTML",
-            reply_markup=question_controls_kb(attempt_id, qid, lang),
+            reply_markup=question_controls_kb(attempt_id, qid, lang,
+                                              allow_pause=not attempt.get("access_id")),
             protect_content=PROTECT_CONTENT)
         sent_ids.append(m.message_id)
 
@@ -672,7 +673,9 @@ async def _question_timeout(bot: Bot, attempt_id: int, question_id: int,
 
         # Пауза после серии пропусков или сразу следующий вопрос
         attempt2 = get_attempt(attempt_id)
-        if attempt2 and attempt2["missed_questions_counter"] >= MAX_PAUSE_MISS_COUNT:
+        # v112: тест по доступу (канал/ссылка) на паузу не ставим — идёт дальше, время идёт
+        if attempt2 and attempt2["missed_questions_counter"] >= MAX_PAUSE_MISS_COUNT \
+                and not attempt2.get("access_id"):
             await pause_attempt(bot, attempt_id, chat_id)
             return
         await _safe_advance(bot, attempt_id, chat_id,

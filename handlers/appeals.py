@@ -61,6 +61,11 @@ async def cb_pause(call: CallbackQuery):
     if a.get('status') != 'in_progress':
         await call.answer("Тест уже не активен.", show_alert=True)
         return
+    if a.get('access_id'):
+        # v112: в тестировании по доступу (канал/ссылка) паузы нет — старая кнопка не сработает
+        await call.message.answer("⏸ В этом тестировании пауза недоступна: время идёт. "
+                                  "Можно отправить апелляцию или нажать «Стоп».")
+        return
 
     # Меняем status на 'user_paused' (отдельный от встроенной 'paused')
     try:

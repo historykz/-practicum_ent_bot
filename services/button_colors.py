@@ -79,6 +79,16 @@ def clear() -> None:
     _save([])
 
 
+def ensure_seeded() -> bool:
+    """v112: при первом запуске сразу включить готовый набор цветов (владелец ждал цветные кнопки
+    без настройки). Если правила уже есть или админ всё очистил (ключ есть, список пуст) — не трогаем."""
+    row = db.fetchone("SELECT value FROM settings WHERE key=?", (KEY,))
+    if row is not None:
+        return False
+    add_preset()
+    return True
+
+
 def style_for(text: str):
     """Цвет для кнопки с таким текстом: "danger"/"success"/"primary", "none" — снять, None — не трогать."""
     low = (text or "").lower()
