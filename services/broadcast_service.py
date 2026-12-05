@@ -582,6 +582,8 @@ def launch(bot, bid: int, what: str = "send") -> bool:
 
 
 async def _guarded(coro, bid: int) -> None:
+    from services import tg_flow as _tgf
+    _tgf.set_priority(_tgf.LOW)        # v113: фоновые рассылки — после вопросов конкурса
     try:
         await coro
     except Exception as e:

@@ -45,6 +45,23 @@ async def cmd_start_deep(message: Message, command: CommandObject, state: FSMCon
     arg = (command.args or "").strip()
     lang = _resolve_lang(user)
 
+    # === v114: свои ошибки после теста в чате — в личке, 1 раз, 10 минут (start=gqm_<id>) ===
+    if arg.startswith("gqm_") and message.chat.type == "private":
+        from services import group_quiz_service as _gqs
+        try:
+            _gq = int(arg[4:])
+        except ValueError:
+            return
+        ok, why = _gqs.claim_group_mistakes(_gq, message.from_user.id)
+        if not ok:
+            await message.answer(why)
+            return
+        await message.answer("📝 Готовлю разбор ваших ошибок…")
+        res = await _gqs.send_group_mistakes(message.bot, _gq, message.from_user.id)
+        if res:
+            await message.answer(res)
+        return
+
     # === v111: тест по доступу — участникам канала или по ссылке (start=ct_<код>) ===
     if arg.startswith("ct_") and message.chat.type == "private":
         from handlers import channel_tests as _ctl

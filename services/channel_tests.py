@@ -33,7 +33,9 @@ log = logging.getLogger(__name__)
 KZ = timedelta(hours=5)
 ACTIVE = ("in_progress", "idle", "paused", "user_paused")
 MEMBER_STATUSES = ("creator", "administrator", "member")
-MEMBER_CACHE_SECONDS = 60
+MEMBER_CACHE_SECONDS = 60          # перед стартом
+MEMBER_CACHE_GUARD = 300           # во время теста: выход из канала и так приходит событием chat_member
+NEVER = "9999-12-31T00:00:00"      # сообщение само не удаляется — только кнопкой «🧹 Удалить у всех»
 DELETE_AFTER_HOURS = 24
 PERIODS = {"1h": ("1 час", 1), "2h": ("2 часа", 2), "24h": ("24 часа", 24)}
 MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября",
@@ -330,11 +332,7 @@ def mistakes_label(acc: dict) -> str:
     m = acc.get("mistakes") or "allow"
     if m == "deny":
         return "запрещён"
-    if m == "timed":
-        return f"разрешён {length_text(acc.get('mistakes_minutes') or 60)} после теста"
-    if m == "after_end":
-        return "после окончания срока доступа"
-    return "разрешён"
+    return f"1 раз, {length_text(mistakes_minutes(acc))} после теста, пока открыт доступ"
 
 
 def question_count(test_id: int) -> int:
@@ -442,21 +440,41 @@ async def mark_post_closed(bot, acc: dict) -> None:
 
 # ===================== ученик =====================
 
-async def is_member(bot, channel_id: int, tg_id: int) -> bool:
+async def is_member(bot, channel_id: int, tg_id: int, max_age: int = MEMBER_CACHE_SECONDS) -> Optional[bool]:
+    """True — в канале, False — нет, None — Telegram сейчас не ответил (перегрузка, сбой сети).
+
+    v113: раньше любой сбой проверки считался «не участник»: под нагрузкой честные ученики
+    получали «нет доступа», а идущий тест останавливался как «вышел из канала»."""
     key = (int(channel_id), int(tg_id))
     hit = _member_cache.get(key)
-    if hit and time.time() - hit[0] < MEMBER_CACHE_SECONDS:
+    if hit and time.time() - hit[0] < max_age:
         return hit[1]
-    ok = False
+    from aiogram.exceptions import TelegramBadRequest
     try:
         m = await bot.get_chat_member(channel_id, tg_id)
         st = getattr(m, "status", "")
         ok = st in MEMBER_STATUSES or (st == "restricted" and bool(getattr(m, "is_member", False)))
+    except TelegramBadRequest as e:
+        low = str(e).lower()
+        if "user not found" in low or "participant" in low or "user_not_participant" in low:
+            ok = False
+        else:
+            log.warning("канал %s: не могу проверить участника %s: %s", channel_id, tg_id, e)
+            return hit[1] if hit else None
     except Exception as e:
         log.info("канал %s, пользователь %s: %s", channel_id, tg_id, e)
-        ok = False
-    _member_cache[key] = (time.time(), ok)
+        return hit[1] if hit else None
+    set_member(channel_id, tg_id, ok)
     return ok
+
+
+def set_member(channel_id: int, tg_id: int, ok: bool) -> None:
+    """Событие chat_member (вступил/вышел) или свежая проверка."""
+    now_t = time.time()
+    _member_cache[(int(channel_id), int(tg_id))] = (now_t, bool(ok))
+    if len(_member_cache) > 60000:
+        for k in [k for k, v in _member_cache.items() if now_t - v[0] > MEMBER_CACHE_GUARD]:
+            _member_cache.pop(k, None)
 
 
 def user_attempts(access_id: int, user_id: int) -> list:
@@ -486,8 +504,13 @@ async def check(bot, acc: Optional[dict], user: dict) -> tuple:
     ok | continue | no_access | before | after | no_tries | gone."""
     if not acc or acc.get("status") in ("draft", "deleted"):
         return "gone", "🔒 Это тестирование недоступно."
-    if acc["kind"] == "channel" and not await is_member(bot, acc["channel_id"], user["tg_id"]):
-        return "no_access", NO_ACCESS        # ни названия канала, ни кнопок
+    if acc["kind"] == "channel":
+        mem = await is_member(bot, acc["channel_id"], user["tg_id"])
+        if mem is None:
+            return "retry", ("⏳ Не получилось проверить доступ: Telegram сейчас перегружен.\n"
+                             "Нажмите ещё раз через минуту.")
+        if not mem:
+            return "no_access", NO_ACCESS        # ни названия канала, ни кнопок
     w = window(acc)
     if w == "before":
         return "before", f"⏳ Тестирование ещё не началось.\nДоступ будет открыт {when(parse(acc['start_at']))}."
@@ -543,7 +566,9 @@ async def start_attempt(bot, acc: dict, user: dict, chat_id: int) -> tuple:
     mins = int(acc.get("attempt_minutes") or 0)
     deadline = now() + timedelta(minutes=mins) if mins > 0 else None
     # конец срока доступа сюда не пишем: его проверяет guard/tick по самому доступу (его можно продлить)
-    db.execute("UPDATE test_attempts SET access_id=?, ct_deadline_at=? WHERE id=?", (acc["id"], iso(deadline), aid))
+    # v114: время удаления всех картинок попытки фиксируется в момент «Начать тестирование»
+    db.execute("UPDATE test_attempts SET access_id=?, ct_deadline_at=?, media_delete_at=? WHERE id=?",
+               (acc["id"], iso(deadline), iso(now() + timedelta(hours=DELETE_AFTER_HOURS)), aid))
     await tr.send_current_question(bot, aid, chat_id)
     return True, aid
 
@@ -560,6 +585,7 @@ def attempt_format(attempt: dict, test: dict) -> str:
 END_TEXTS = {
     "time": "⏱ Время на прохождение вышло — тестирование завершено. Ваши ответы сохранены.",
     "left": "🔒 Вы больше не участник канала — доступ к тестированию закрыт. Ваши ответы сохранены.",
+    "closed_admin": "⏹ Администратор завершил тестирование. Ваши ответы сохранены.",
 }
 
 
@@ -606,7 +632,8 @@ async def guard(bot, attempt: dict, chat_id: int) -> bool:
         return False
     if acc["kind"] == "channel":
         tg = db.fetchone("SELECT tg_id FROM users WHERE id=?", (attempt["user_id"],))
-        if tg and not await is_member(bot, acc["channel_id"], tg["tg_id"]):
+        # None (Telegram не ответил) — не выгоняем: тест идёт дальше, проверим на следующем вопросе
+        if tg and await is_member(bot, acc["channel_id"], tg["tg_id"], max_age=MEMBER_CACHE_GUARD) is False:
             await end_attempt(bot, attempt["id"], "left")
             return False
     return True
@@ -641,21 +668,76 @@ def score_of(attempt: dict) -> dict:
             "score": sc, "max": mx, "percent": round(100 * sc / mx, 1) if mx else 0.0, "seconds": max(0, secs)}
 
 
+def store_score(attempt_id: int) -> dict:
+    """v113: итог попытки по доступу — в саму попытку (ct_score, ct_max, ct_seconds, ct_net_seconds).
+    Рейтинг потом считается одним запросом, а не пересчётом всех ответов всех учеников на каждого
+    закончившего (при 2000 участниках это были миллионы запросов к базе).
+
+    ct_net_seconds — «чистое» время: сумма времени от показа вопроса до ответа. Задержки самого
+    бота и очереди Telegram в него не входят, поэтому при равных баллах место честное."""
+    a = db.fetchone("SELECT * FROM test_attempts WHERE id=?", (int(attempt_id),))
+    if not a:
+        return {}
+    sc = score_of(a)
+    r = db.fetchone("SELECT SUM(response_time_ms) AS ms, COUNT(*) AS n FROM attempt_answers WHERE attempt_id=?",
+                    (a["id"],)) or {}
+    ms = int(r.get("ms") or 0)
+    net = int(round(ms / 1000)) if ms > 0 else None
+    db.execute("UPDATE test_attempts SET ct_score=?, ct_max=?, ct_seconds=?, ct_net_seconds=? WHERE id=?",
+               (sc["score"], sc["max"], sc["seconds"], net, a["id"]))
+    if a.get("access_id"):
+        _lb_version[a["access_id"]] = _lb_version.get(a["access_id"], 0) + 1
+    sc["net_seconds"] = net
+    return sc
+
+
+_lb_version: dict = {}
+_lb_cache: dict = {}
+
+
+def _backfill(access_id: int) -> None:
+    for r in db.fetchall("SELECT id FROM test_attempts WHERE access_id=? AND status='finished' AND ct_score IS NULL",
+                         (int(access_id),)):
+        store_score(r["id"])
+
+
+RANK_RULE = ("больше баллов — выше; при равных баллах — меньше время на ответы; при полном совпадении — "
+             "кто раньше закончил")
+
+
 def leaderboard(access_id: int) -> list:
-    """Лучшая завершённая попытка каждого: больше баллов выше, при равных — быстрее."""
-    rows = db.fetchall("SELECT a.*, u.tg_id, u.username, u.first_name, u.last_name FROM test_attempts a "
-                       "JOIN users u ON u.id=a.user_id WHERE a.access_id=? AND a.status='finished' ORDER BY a.id",
-                       (int(access_id),))
-    best, tries = {}, {}
+    """Лучшая завершённая попытка каждого. Порядок (RANK_RULE): баллы ↓, время на ответы ↑
+    (если его нет — время прохождения), время окончания ↑, номер попытки ↑ — мест «поровну» нет."""
+    aid = int(access_id)
+    ver = _lb_version.get(aid, 0)
+    hit = _lb_cache.get(aid)
+    if hit and hit[0] == ver and time.time() - hit[1] < 30:
+        return hit[2]
+    _backfill(aid)
+    rows = db.fetchall(
+        "SELECT x.*, u.tg_id, u.username, u.first_name, u.last_name FROM ("
+        " SELECT t.*, ROW_NUMBER() OVER (PARTITION BY t.user_id ORDER BY t.ct_score DESC,"
+        "   COALESCE(t.ct_net_seconds, t.ct_seconds) ASC, t.end_time ASC, t.id ASC) AS rn_,"
+        "   COUNT(*) OVER (PARTITION BY t.user_id) AS tries_"
+        " FROM test_attempts t WHERE t.access_id=? AND t.status='finished') x "
+        "JOIN users u ON u.id=x.user_id WHERE x.rn_=1 "
+        "ORDER BY x.ct_score DESC, COALESCE(x.ct_net_seconds, x.ct_seconds) ASC, x.end_time ASC, x.id ASC",
+        (aid,))
+    out = []
     for r in rows:
-        s = score_of(r)
-        tries[r["user_id"]] = tries.get(r["user_id"], 0) + 1
-        cur = best.get(r["user_id"])
-        if cur is None or (s["score"], -s["seconds"]) > (cur["s"]["score"], -cur["s"]["seconds"]):
-            best[r["user_id"]] = {"attempt": r, "s": s}
-    for uid, rec in best.items():
-        rec["tries"] = tries[uid]
-    return sorted(best.values(), key=lambda x: (-x["s"]["score"], x["s"]["seconds"]))
+        mx = r.get("ct_max") or 0
+        scv = r.get("ct_score") or 0
+        sc = int(scv) if float(scv).is_integer() else scv
+        mxv = int(mx) if float(mx).is_integer() else mx
+        out.append({"attempt": r, "tries": int(r.get("tries_") or 1),
+                    "s": {"score": sc, "max": mxv, "percent": round(100 * scv / mx, 1) if mx else 0.0,
+                          "seconds": int(r.get("ct_seconds") or 0), "net_seconds": r.get("ct_net_seconds"),
+                          "rank_seconds": int(r.get("ct_net_seconds") if r.get("ct_net_seconds") is not None
+                                              else (r.get("ct_seconds") or 0)),
+                          "correct": int(r.get("correct_answers") or 0), "wrong": int(r.get("wrong_answers") or 0),
+                          "skipped": int(r.get("skipped_answers") or 0)}})
+    _lb_cache[aid] = (ver, time.time(), out)
+    return out
 
 
 def rank(access_id: int, user_id: int) -> tuple:
@@ -666,21 +748,75 @@ def rank(access_id: int, user_id: int) -> tuple:
     return None, len(lb)
 
 
+MISTAKES_MINUTES = 10
+MISTAKES_TEXT = {
+    "deny": "🔒 Просмотр ошибок для этого тестирования закрыт администратором.",
+    "used": "⚠️ Вы уже воспользовались просмотром ошибок. Повторный просмотр недоступен.",
+    "expired": "🔒 Время просмотра ошибок истекло.",
+    "closed": "🔒 Доступ к тестированию закрыт. Просмотр ошибок больше недоступен.",
+    "wait": "Сначала завершите тестирование.",
+}
+
+
+def mistakes_minutes(acc: dict) -> int:
+    return int(acc.get("mistakes_minutes") or MISTAKES_MINUTES) if acc.get("mistakes") == "timed" else MISTAKES_MINUTES
+
+
 def mistakes_state(acc: dict, attempt: dict) -> tuple:
-    """(состояние, когда) — deny | open | wait | expired."""
+    """(состояние, до какого времени) — deny | closed | used | wait | open | expired.
+
+    v114: разбор — ОДИН раз за попытку, в течение 10 минут после её окончания (или своего
+    времени админа) и только пока открыт общий доступ к тестированию. Отметка об использовании —
+    в базе (test_attempts.mistakes_used_at): перезапуск бота, повторная ссылка и другое
+    устройство её не обнуляют."""
     m = acc.get("mistakes") or "allow"
     if m == "deny":
         return "deny", None
-    if m == "after_end":
-        en = parse(acc.get("end_at"))
-        if acc.get("status") == "closed" or (en and now() >= en):
-            return "open", None
-        return "wait", en
-    if m == "timed":
-        fin = parse(attempt.get("end_time")) or now()
-        until = fin + timedelta(minutes=int(acc.get("mistakes_minutes") or 60))
-        return ("open", until) if now() < until else ("expired", until)
-    return "open", None
+    if acc.get("status") in ("closed", "deleted") or window(acc) == "after":
+        return "closed", None
+    if attempt.get("mistakes_used_at"):
+        return "used", None
+    fin = parse(attempt.get("end_time"))
+    if not fin or attempt.get("status") not in ("finished", "aborted"):
+        return "wait", None
+    until = fin + timedelta(minutes=mistakes_minutes(acc))
+    en = parse(acc.get("end_at"))
+    if en and en < until:
+        until = en
+    return ("open", until) if now() < until else ("expired", until)
+
+
+def claim_mistakes(attempt_id: int, tg_id: int) -> tuple:
+    """Проверить и сразу отметить использование. (True, '') — можно показывать; (False, текст)."""
+    a = db.fetchone("SELECT a.*, u.tg_id FROM test_attempts a JOIN users u ON u.id=a.user_id WHERE a.id=?",
+                    (int(attempt_id),))
+    if not a or a["tg_id"] != tg_id:
+        return False, "Это не ваша попытка."
+    acc = get(a["access_id"]) if a.get("access_id") else None
+    if not acc:
+        return False, "Разбор недоступен."
+    st, _until = mistakes_state(acc, a)
+    if st != "open":
+        return False, MISTAKES_TEXT.get(st, "Разбор недоступен.")
+    cur = db.execute("UPDATE test_attempts SET mistakes_used_at=? WHERE id=? AND mistakes_used_at IS NULL",
+                     (iso(now()), a["id"]))
+    if getattr(cur, "rowcount", 1) != 1:
+        return False, MISTAKES_TEXT["used"]
+    return True, ""
+
+
+def media_delete_at(attempt: dict) -> datetime:
+    """v114: единое время удаления всех картинок попытки — начало попытки + 24 часа. Записывается
+    один раз и потом не меняется (разбор ошибок, повторные нажатия, перезапуск его не продлевают)."""
+    fixed = parse(attempt.get("media_delete_at"))
+    if fixed:
+        return fixed
+    st = parse(attempt.get("start_time")) or now()
+    at = st + timedelta(hours=DELETE_AFTER_HOURS)
+    db.execute("UPDATE test_attempts SET media_delete_at=COALESCE(media_delete_at, ?) WHERE id=?",
+               (iso(at), attempt["id"]))
+    row = db.fetchone("SELECT media_delete_at FROM test_attempts WHERE id=?", (attempt["id"],))
+    return parse((row or {}).get("media_delete_at")) or at
 
 
 def _who(u: dict) -> str:
@@ -703,7 +839,8 @@ def result_text(attempt_id: int, aborted: bool = False) -> tuple:
     reason = a.get("end_reason")
     head = {"time": "⏱ Время вышло — тестирование завершено",
             "closed": "🔒 Доступ закрыт — тестирование завершено",
-            "left": "🔒 Тестирование остановлено"}.get(reason) or ("⏹ Тестирование прервано" if aborted
+            "left": "🔒 Тестирование остановлено",
+            "closed_admin": "⏹ Тестирование завершено администратором"}.get(reason) or ("⏹ Тестирование прервано" if aborted
                                                                else "🏆 Тестирование завершено!")
     lines = [f"<b>{head}</b>\n",
              f"📚 Тест: {utils.escape_html(test.get('title') or '')}",
@@ -717,27 +854,81 @@ def result_text(attempt_id: int, aborted: bool = False) -> tuple:
     lines += [f"📊 Набранный балл: {s['score']} из {s['max']}",
               f"📈 Результат: {s['percent']:g}%",
               f"⏱ Время прохождения: {duration_text(s['seconds'])}",
+              *([f"⏱ Время на ответы: {duration_text(a['ct_net_seconds'])} (по нему место при равных баллах)"]
+                if a.get("ct_net_seconds") is not None and a.get("access_id") else []),
               f"🔄 Попытка: {n_try} из {limit}" if limit else f"🔄 Попытка: {n_try}"]
     if place:
         lines.append(f"🏆 Текущее место в рейтинге: {place} из {total} "
                      f"{plural(total, 'участника', 'участников', 'участников')}")
     rows = []
     st, _until = mistakes_state(acc, a)
-    if s["wrong"] + s["skipped"] and st != "deny":
-        rows.append([InlineKeyboardButton(text="📝 Посмотреть ошибки", callback_data=f"ctm:{a['id']}")])
+    if s["wrong"] + s["skipped"] and st == "open":
+        rows.append([InlineKeyboardButton(text=f"📝 Посмотреть ошибки (1 раз, до {hm(_until)})",
+                                          callback_data=f"ctm:{a['id']}")])
     rows.append([InlineKeyboardButton(text="🔄 Обновить место в рейтинге", callback_data=f"ctr:{a['id']}")])
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+_result_sending: set = set()
+
+
 async def send_result(bot, attempt_id: int, chat_id: int, aborted: bool = False) -> None:
-    text, kb = result_text(attempt_id, aborted)
+    """Итог ученику. v113: доставку помечаем (result_sent_at) — если бот упал, пока итог ждал
+    очереди Telegram, resend_missing_results дошлёт его после запуска."""
+    _result_sending.add(int(attempt_id))
     try:
-        await bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=kb)
+        text, kb = result_text(attempt_id, aborted)
+        try:
+            m = await bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=kb)
+            db.execute("UPDATE test_attempts SET result_sent_at=?, result_msg_id=? WHERE id=?",
+                       (iso(now()), getattr(m, "message_id", None), int(attempt_id)))
+        except Exception as e:
+            from aiogram.exceptions import TelegramForbiddenError
+            if isinstance(e, TelegramForbiddenError):        # заблокировал бота — досылать некому
+                db.execute("UPDATE test_attempts SET result_sent_at=? WHERE id=?", ("blocked", int(attempt_id)))
+            log.warning("итог попытки %s: %s", attempt_id, e)
+    finally:
+        _result_sending.discard(int(attempt_id))
+
+
+async def refresh_result(bot, attempt_id: int) -> None:
+    """Балл изменился после итога (голос дошёл после таймера) — поправить уже отправленное сообщение."""
+    a = db.fetchone("SELECT a.id, a.status, a.result_msg_id, u.tg_id FROM test_attempts a JOIN users u "
+                    "ON u.id=a.user_id WHERE a.id=?", (int(attempt_id),))
+    if not a or not a.get("result_msg_id"):
+        return
+    text, kb = result_text(a["id"], a["status"] == "aborted")
+    try:
+        await bot.edit_message_text(text, chat_id=a["tg_id"], message_id=a["result_msg_id"], parse_mode="HTML",
+                                    reply_markup=kb)
     except Exception as e:
-        log.warning("итог попытки %s: %s", attempt_id, e)
+        log.info("правка итога %s: %s", attempt_id, e)
 
 
-async def send_mistakes(bot, attempt_id: int, tg_id: int) -> str:
+async def resend_missing_results(bot, min_age: int = 60) -> int:
+    """Итог посчитан (finalized_at), а сообщение не ушло (бот упал / Telegram не принял) — дослать."""
+    old = iso(now() - timedelta(seconds=min_age))
+    fresh = iso(now() - timedelta(days=2))
+    rows = db.fetchall("SELECT a.id, a.status, u.tg_id FROM test_attempts a JOIN users u ON u.id=a.user_id "
+                       "WHERE a.access_id IS NOT NULL AND a.result_sent_at IS NULL AND a.finalized_at IS NOT NULL "
+                       "AND a.finalized_at < ? AND a.finalized_at > ? AND a.status IN ('finished','aborted')",
+                       (old, fresh))
+    rows = [r for r in rows if r["id"] not in _result_sending]
+    if not rows:
+        return 0
+    sem = asyncio.Semaphore(20)
+    from services import tg_flow
+
+    async def one(r):
+        async with sem:
+            with tg_flow.priority(tg_flow.HIGH):
+                await send_result(bot, r["id"], r["tg_id"], aborted=r["status"] == "aborted")
+    await asyncio.gather(*(one(r) for r in rows))
+    log.warning("Дослано итогов после сбоя: %s", len(rows))
+    return len(rows)
+
+
+async def send_mistakes(bot, attempt_id: int, tg_id: int, claimed: bool = False) -> str:
     """Разбор ошибок: вопрос, свой ответ, правильный. Картинками с водяным знаком, если тест шёл
     картинками. Возвращает текст для всплывашки ('' — отправлено)."""
     from aiogram.types import BufferedInputFile
@@ -749,13 +940,12 @@ async def send_mistakes(bot, attempt_id: int, tg_id: int) -> str:
     acc = get(a["access_id"]) if a.get("access_id") else None
     if not acc:
         return "Разбор недоступен."
-    st, until = mistakes_state(acc, a)
-    if st == "deny":
-        return "Просмотр ошибок для этого теста закрыт."
-    if st == "wait":
-        return f"Ошибки откроются после окончания тестирования — {when(until)}."
-    if st == "expired":
-        return "Время просмотра ошибок истекло."
+    if not claimed:
+        ok, why = claim_mistakes(attempt_id, tg_id)
+        if not ok:
+            return why
+    a = db.fetchone("SELECT a.*, u.tg_id, u.username, u.first_name, u.last_name FROM test_attempts a "
+                    "JOIN users u ON u.id=a.user_id WHERE a.id=?", (int(attempt_id),))
     test = db.fetchone("SELECT * FROM tests WHERE id=?", (a["test_id"],)) or {}
     fmt = attempt_format(a, test)
     try:
@@ -768,7 +958,11 @@ async def send_mistakes(bot, attempt_id: int, tg_id: int) -> str:
     except (ValueError, TypeError):
         order = {}
     sent, n_bad = [], 0
-    delete_at = until or (now() + timedelta(hours=DELETE_AFTER_HOURS) if fmt == "image" else None)
+    # v114: разбор удаляется вместе с вопросами — начало попытки + 24 ч (не продлевается)
+    delete_at = media_delete_at(a) if fmt == "image" else None
+    from services.question_image import display_name as _dn
+    wm_name = _dn("", a.get("first_name") or "", a.get("last_name") or "")
+    from services import tg_flow as _tgf
     for n, qid in enumerate(qids, 1):
         ans = answers.get(qid)
         if ans and ans["is_correct"] and not ans["skipped"]:
@@ -795,13 +989,13 @@ async def send_mistakes(bot, attempt_id: int, tg_id: int) -> str:
                 if q.get("photo_file_id") or q.get("image_file_id"):
                     from services import watermark_service as _wm
                     raw = await _wm.download_photo(bot, q.get("photo_file_id") or q.get("image_file_id"))
-                    pm = await bot.send_photo(tg_id, BufferedInputFile(qi.watermark_photo(raw, a["username"] or "",
-                                                                                          tg_id), "c.jpg"),
-                                              protect_content=True)
+                    pm = await bot.send_photo(tg_id, BufferedInputFile(await qi.watermark_photo_async(
+                        raw, a["username"] or "", tg_id, wm_name), "c.jpg"), protect_content=True)
                     sent.append(pm.message_id)
-                img = await asyncio.to_thread(qi.render_question, q.get("text") or "", [o["text"] for o in shown], n,
-                                              len(qids), a["username"] or "", tg_id,
-                                              {"correct": correct, "chosen": chosen}, f"Ошибка: вопрос {n} из {len(qids)}")
+                img = await qi.render_question_async(q.get("text") or "", [o["text"] for o in shown], n,
+                                                     len(qids), a["username"] or "", tg_id,
+                                                     {"correct": correct, "chosen": chosen},
+                                                     f"Ошибка: вопрос {n} из {len(qids)}", name=wm_name)
                 m = await bot.send_photo(tg_id, BufferedInputFile(img, "e.jpg"), protect_content=True)
             else:
                 from services.question_image import letter
@@ -817,55 +1011,440 @@ async def send_mistakes(bot, attempt_id: int, tg_id: int) -> str:
         await asyncio.sleep(0.05)
     if not n_bad:
         return "Ошибок нет — все ответы верные."
-    if until:
+    if delete_at:
         try:
-            m = await bot.send_message(tg_id, f"🕒 Разбор доступен до {hm(until)}, потом сообщения удалятся.")
+            m = await bot.send_message(tg_id, f"🕒 Разбор и вопросы удалятся из переписки {when(delete_at)}.")
             sent.append(m.message_id)
         except Exception:
             pass
-    if delete_at:
-        schedule_delete(tg_id, sent, delete_at)
+    schedule_delete(tg_id, sent, delete_at, access_id=a.get("access_id"), attempt_id=a["id"], test_id=a["test_id"])
     return ""
 
 
 # ===================== удаление сообщений и фоновая проверка сроков =====================
 
-def schedule_delete(chat_id: int, message_ids: list, at: datetime) -> None:
-    for mid in message_ids or []:
-        if mid:
-            db.execute("INSERT INTO bot_msg_cleanup (chat_id, message_id, delete_at) VALUES (?,?,?)",
-                       (int(chat_id), int(mid), iso(at)))
+def schedule_delete(chat_id: int, message_ids: list, at: Optional[datetime], access_id: Optional[int] = None,
+                    attempt_id: Optional[int] = None, test_id: Optional[int] = None,
+                    group_quiz_id: Optional[int] = None) -> None:
+    """Запомнить сообщения теста: удалить в at (None — только по кнопке «🧹 Удалить у всех»).
+    v113: у каждого сообщения — доступ, тест и попытка, чтобы удалить у всех учеников сразу.
+    v114: и тест в чате (group_quiz_id). Повторная запись того же сообщения срок не меняет."""
+    rows = [(int(chat_id), int(mid), iso(at) if at else NEVER, access_id, attempt_id, test_id, group_quiz_id)
+            for mid in (message_ids or []) if mid]
+    if rows:
+        db.executemany("INSERT OR IGNORE INTO bot_msg_cleanup (chat_id, message_id, delete_at, access_id, attempt_id, "
+                       "test_id, group_quiz_id, state) VALUES (?,?,?,?,?,?,?,'wait')", rows)
+
+
+# ---------- удаление: пачками по 100 сообщений на ученика, своей очередью ----------
+
+DELETE_CHUNK = 100            # Telegram deleteMessages: до 100 сообщений одного чата за раз
+DELETE_PARALLEL = 8
+DELETE_TRIES = 5
+_drain = {"task": None, "again": False}
+
+
+def _mark(ids: list, state: str, note: str = "") -> None:
+    if ids:
+        t = iso(now())
+        db.executemany("UPDATE bot_msg_cleanup SET state=?, done_at=?, note=? WHERE id=?",
+                       [(state, t, note[:120] or None, i) for i in ids])
+
+
+async def _delete_chat(bot, chat_id: int, rows: list) -> tuple:
+    """Удалить сообщения одного ученика. (удалено, не удалось)."""
+    from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+    done = fail = 0
+    for k in range(0, len(rows), DELETE_CHUNK):
+        part = rows[k:k + DELETE_CHUNK]
+        ids = [r["id"] for r in part]
+        mids = [r["message_id"] for r in part]
+        try:
+            if len(mids) == 1:
+                await bot.delete_message(chat_id, mids[0])
+            else:
+                await bot.delete_messages(chat_id, mids)
+            _mark(ids, "done")
+            done += len(ids)
+        except TelegramForbiddenError as e:          # ученик заблокировал бота
+            _mark(ids, "fail", "бот заблокирован: " + str(e))
+            fail += len(ids)
+        except TelegramBadRequest as e:
+            low = str(e).lower()
+            if len(mids) == 1:
+                if "not found" in low:
+                    _mark(ids, "done", "уже удалено")
+                    done += 1
+                else:
+                    _mark(ids, "fail", str(e))
+                    fail += 1
+                continue
+            # пачку не приняли (например, одно сообщение старше 48 ч) — по одному
+            for r in part:
+                try:
+                    await bot.delete_message(chat_id, r["message_id"])
+                    _mark([r["id"]], "done")
+                    done += 1
+                except TelegramForbiddenError as e2:
+                    _mark([r["id"]], "fail", "бот заблокирован: " + str(e2))
+                    fail += 1
+                except TelegramBadRequest as e2:
+                    if "not found" in str(e2).lower():
+                        _mark([r["id"]], "done", "уже удалено")
+                        done += 1
+                    else:
+                        _mark([r["id"]], "fail", str(e2))
+                        fail += 1
+                except Exception as e2:
+                    _retry_later([r], str(e2))
+        except Exception as e:                       # сеть/429 после всех повторов — попробуем позже
+            _retry_later(part, str(e))
+    return done, fail
+
+
+def _retry_later(rows: list, err: str) -> None:
+    later = iso(now() + timedelta(seconds=60))
+    for r in rows:
+        if int(r.get("tries") or 0) + 1 >= DELETE_TRIES:
+            _mark([r["id"]], "fail", err)
+        else:
+            db.execute("UPDATE bot_msg_cleanup SET tries=tries+1, delete_at=? WHERE id=?", (later, r["id"]))
+
+
+async def run_deletions(bot, max_chats: int = 400) -> int:
+    """Один проход: всё, чему пора удалиться. Ученики параллельно (DELETE_PARALLEL), темп держит
+    tg_flow (своя очередь удаления). Возвращает, сколько сообщений обработано."""
+    # v113: сначала ученики, потом ВСЕ их сообщения разом — один запрос deleteMessages на ученика.
+    # Если брать просто первые N строк, сообщения 2000 учеников идут вперемешку, и на каждого
+    # уходило 3–4 запроса вместо одного (в темпе Telegram — в 3 раза дольше).
+    t_now = iso(now())
+    chats = [r["chat_id"] for r in db.fetchall(
+        "SELECT chat_id FROM bot_msg_cleanup WHERE state='wait' AND delete_at<=? GROUP BY chat_id "
+        "ORDER BY MIN(delete_at) LIMIT ?", (t_now, int(max_chats)))]
+    if not chats:
+        return 0
+    rows = db.fetchall(f"SELECT id, chat_id, message_id, tries FROM bot_msg_cleanup WHERE state='wait' AND delete_at<=? "
+                       f"AND chat_id IN ({','.join('?' * len(chats))}) ORDER BY chat_id, id", (t_now, *chats))
+    if not rows:
+        return 0
+    by_chat: dict = {}
+    for r in rows:
+        by_chat.setdefault(r["chat_id"], []).append(r)
+    sem = asyncio.Semaphore(DELETE_PARALLEL)
+    from services import tg_flow
+
+    async def one(chat_id, items):
+        async with sem:
+            with tg_flow.priority(tg_flow.LOW):
+                try:
+                    await _delete_chat(bot, chat_id, items)
+                except Exception as e:
+                    log.warning("удаление у %s: %s", chat_id, e)
+                    _retry_later(items, str(e))
+    await asyncio.gather(*(one(c, it) for c, it in by_chat.items()))
+    return len(rows)
 
 
 async def _cleanup(bot) -> int:
-    rows = db.fetchall("SELECT * FROM bot_msg_cleanup WHERE delete_at<=? ORDER BY id LIMIT 300", (iso(now()),))
+    n = await run_deletions(bot)
+    await _finish_purges(bot)
+    return n
+
+
+async def drain(bot) -> int:
+    """Удалять, пока есть что удалять сейчас (кнопка «🧹 Удалить у всех» не ждёт фонового прохода)."""
+    total = 0
+    while True:
+        _drain["again"] = False
+        n = await run_deletions(bot)
+        total += n
+        await _finish_purges(bot)
+        if not n and not _drain["again"]:
+            return total
+
+
+def kick(bot) -> None:
+    """Запустить удаление сейчас (если уже идёт — оно пройдёт ещё круг)."""
+    _drain["again"] = True
+    t = _drain.get("task")
+    if t is None or t.done():
+        _drain["task"] = asyncio.ensure_future(drain(bot))
+
+
+# ---------- «🧹 Удалить у всех сейчас» ----------
+
+def _scope_sql(scope: str) -> str:
+    return "access_id=?" if scope == "access" else "test_id=?"
+
+
+def purge_counts(scope: str, ref_id: int) -> dict:
+    """Сколько сообщений теста: ждут, удалены, не удалось; у скольких учеников."""
+    w = _scope_sql(scope)
+    r = db.fetchone(f"SELECT COUNT(*) AS total, SUM(state='wait') AS wait, SUM(state='done') AS done, "
+                    f"SUM(state='fail') AS fail, COUNT(DISTINCT chat_id) AS people, "
+                    f"COUNT(DISTINCT CASE WHEN state='wait' THEN chat_id END) AS people_wait, "
+                    f"SUM(state='wait' AND delete_at<=?) AS due "
+                    f"FROM bot_msg_cleanup WHERE {w}", (iso(now()), int(ref_id))) or {}
+    act = db.fetchone(f"SELECT COUNT(*) AS n FROM test_attempts WHERE {'access_id' if scope == 'access' else 'test_id'}=? "
+                      f"AND status IN ({','.join('?' * len(ACTIVE))})", (int(ref_id), *ACTIVE)) or {}
+    return {k: int(r.get(k) or 0) for k in ("total", "wait", "done", "fail", "people", "people_wait", "due")} | \
+        {"active": int(act.get("n") or 0)}
+
+
+def _active_attempt_ids(scope: str, ref_id: int) -> list:
+    col = "access_id" if scope == "access" else "test_id"
+    return [r["id"] for r in db.fetchall(f"SELECT id FROM test_attempts WHERE {col}=? AND status IN "
+                                         f"({','.join('?' * len(ACTIVE))})", (int(ref_id), *ACTIVE))]
+
+
+async def request_purge(bot, scope: str, ref_id: int, admin_tg: int, include_active: bool = False,
+                        notify_chat: Optional[int] = None) -> dict:
+    """Удалить у всех учеников сообщения теста сейчас, не дожидаясь 24 часов. Результаты, ответы,
+    рейтинг и сами вопросы в базе не трогаются — только сообщения в переписке.
+
+    Кто ещё проходит: include_active=False — их сообщения удалятся сразу, как только они закончат
+    (тест им не ломаем); True — их попытки завершаются сейчас (ответы сохраняются), потом удаление."""
+    t0 = iso(now())
+    active = _active_attempt_ids(scope, ref_id)
+    if include_active and active:
+        await finish_attempts(bot, active, "closed_admin")
+        active = []
+    w = _scope_sql(scope)
+    if active:
+        db.execute(f"UPDATE bot_msg_cleanup SET delete_at=? WHERE state='wait' AND {w} AND (attempt_id IS NULL OR "
+                   f"attempt_id NOT IN ({','.join('?' * len(active))}))", (t0, int(ref_id), *active))
+    else:
+        db.execute(f"UPDATE bot_msg_cleanup SET delete_at=? WHERE state='wait' AND {w}", (t0, int(ref_id)))
+    c = purge_counts(scope, ref_id)
+    db.execute("INSERT INTO msg_purges (scope, ref_id, include_active, requested_by, requested_at, notify_chat, total) "
+               "VALUES (?,?,?,?,?,?,?)", (scope, int(ref_id), 1 if include_active else 0, admin_tg, t0,
+                                          notify_chat, c["due"]))
+    try:
+        from services import trash
+        trash.audit(admin_tg, None, "bot", "purge_messages", scope, f"{scope} #{ref_id}", ref_id,
+                    f"сообщений к удалению: {c['due']}, проходят сейчас: {len(active)}, "
+                    f"завершить идущие: {'да' if include_active else 'нет'}")
+    except Exception:
+        pass
+    kick(bot)
+    return c
+
+
+def on_attempt_finished(bot, attempt: dict) -> None:
+    """После конца попытки: если админ уже нажал «🧹 Удалить у всех», пока она шла, — удалить её
+    сообщения сразу."""
+    st = attempt.get("start_time") or ""
+    p = db.fetchone("SELECT id FROM msg_purges WHERE ((scope='access' AND ref_id=?) OR (scope='test' AND ref_id=?)) "
+                    "AND requested_at >= ? LIMIT 1", (attempt.get("access_id") or -1, attempt.get("test_id") or -1,
+                                                       (st or "").replace(" ", "T")[:19]))
+    if not p:
+        return
+    db.execute("UPDATE bot_msg_cleanup SET delete_at=? WHERE attempt_id=? AND state='wait'", (iso(now()), attempt["id"]))
+    kick(bot)
+
+
+async def _finish_purges(bot) -> None:
+    """Запрос удаления выполнен (сейчас удалять больше нечего) — написать админу итог (один раз)."""
+    for p in db.fetchall("SELECT * FROM msg_purges WHERE finished_at IS NULL"):
+        c = purge_counts(p["scope"], p["ref_id"])
+        if c["due"]:
+            continue
+        claim = db.execute("UPDATE msg_purges SET finished_at=? WHERE id=? AND finished_at IS NULL",
+                           (iso(now()), p["id"]))
+        if getattr(claim, "rowcount", 1) == 1 and p.get("notify_chat"):
+            await _safe_send(bot, p["notify_chat"], purge_report(p["scope"], p["ref_id"], c, final=True))
+
+
+async def _safe_send(bot, chat_id: int, text: str) -> None:
+    try:
+        await bot.send_message(chat_id, text, parse_mode="HTML")
+    except Exception as e:
+        log.info("итог удаления: %s", e)
+
+
+def purge_report(scope: str, ref_id: int, c: Optional[dict] = None, final: bool = False) -> str:
+    c = c or purge_counts(scope, ref_id)
+    lines = ["✅ <b>Удаление у всех завершено</b>" if final and not c["due"] else "🧹 <b>Удаление у всех</b>", "",
+             f"🗑 Удалено сообщений: {c['done']}",
+             f"⏳ Удаляется сейчас: {c['due']}"]
+    later = c["wait"] - c["due"]
+    if later > 0:
+        lines.append(f"🕒 Удалятся позже: {later} (у тех, кто ещё проходит, — сразу после окончания; "
+                     f"остальные — по сроку 24 часа)")
+    if c["fail"]:
+        lines.append(f"⚠️ Не удалось: {c['fail']} — ученик заблокировал бота или сообщению больше 48 часов "
+                     f"(Telegram такие удалять не даёт)")
+    lines.append(f"👥 Учеников с сообщениями теста: {c['people']}")
+    if c["active"]:
+        lines.append(f"▶️ Сейчас проходят: {c['active']}")
+    lines += ["", "Результаты, ответы, рейтинг и сами вопросы в базе не удаляются."]
+    return "\n".join(lines)
+
+
+# ---------- завершение попыток пачкой (конец срока, закрытие, удаление) ----------
+
+_ending: set = set()
+END_PARALLEL = 25
+TICK_WAIT = 15
+
+
+async def finish_attempts(bot, attempt_ids: list, reason: str) -> int:
+    """Завершить много попыток сразу: параллельно (END_PARALLEL), темп отправки держит tg_flow.
+    Повторный вызов для тех же попыток ничего не задвоит (finalize — один раз)."""
+    ids = [int(i) for i in attempt_ids if int(i) not in _ending]
+    _ending.update(ids)
+    sem = asyncio.Semaphore(END_PARALLEL)
+    n = 0
+    from services import tg_flow
+
+    async def one(aid):
+        nonlocal n
+        async with sem:
+            with tg_flow.priority(tg_flow.HIGH):
+                try:
+                    if await end_attempt(bot, aid, reason):
+                        n += 1
+                except Exception as e:
+                    log.warning("завершение попытки %s: %s", aid, e)
+                finally:
+                    _ending.discard(aid)
+    await asyncio.gather(*(one(a) for a in ids))
+    return n
+
+
+async def close_and_finish(bot, access_id: int, reason: str = "closed") -> int:
+    """Закрытие доступа: завершить идущие попытки, обновить пост, сохранить итоговый рейтинг и
+    отправить Excel тому, кто выдавал доступ."""
+    ids = [r["id"] for r in db.fetchall("SELECT id FROM test_attempts WHERE access_id=? AND status IN "
+                                        f"({','.join('?' * len(ACTIVE))})", (int(access_id), *ACTIVE))]
+    n = await finish_attempts(bot, ids, reason)
+    acc = get(access_id)
+    try:
+        await mark_post_closed(bot, acc)
+    except Exception:
+        pass
+    try:
+        save_final(access_id)
+        await send_final_xlsx(bot, access_id)
+    except Exception as e:
+        log.warning("итог доступа %s: %s", access_id, e)
+    return n
+
+
+def save_final(access_id: int) -> int:
+    """Итоговый рейтинг на момент закрытия — отдельно и навсегда (test_access_final)."""
+    lb = leaderboard(access_id)
+    rows = [{"place": i, "user_id": r["attempt"]["user_id"], "tg_id": r["attempt"]["tg_id"],
+             "who": _who(r["attempt"]), "score": r["s"]["score"], "max": r["s"]["max"],
+             "percent": r["s"]["percent"], "rank_seconds": r["s"]["rank_seconds"], "seconds": r["s"]["seconds"],
+             "tries": r["tries"], "attempt_id": r["attempt"]["id"], "end_time": r["attempt"].get("end_time")}
+            for i, r in enumerate(lb, 1)]
+    db.execute("INSERT INTO test_access_final (access_id, saved_at, rows) VALUES (?,?,?) "
+               "ON CONFLICT(access_id) DO UPDATE SET saved_at=excluded.saved_at, rows=excluded.rows",
+               (int(access_id), iso(now()), json.dumps(rows, ensure_ascii=False)))
+    return len(rows)
+
+
+def final_rows(access_id: int) -> list:
+    r = db.fetchone("SELECT rows FROM test_access_final WHERE access_id=?", (int(access_id),))
+    try:
+        return json.loads(r["rows"]) if r and r.get("rows") else []
+    except (ValueError, TypeError):
+        return []
+
+
+async def send_final_xlsx(bot, access_id: int) -> None:
+    acc = get(access_id)
+    if not acc:
+        return
+    res = await asyncio.to_thread(results_xlsx, access_id)
+    if not res:
+        return
+    from aiogram.types import BufferedInputFile
+    blob, name, n = res
+    to = acc.get("created_by") or (list(getattr(config, "ADMIN_IDS", []) or [None])[0])
+    if not to:
+        return
+    try:
+        await bot.send_document(to, BufferedInputFile(blob, filename=name),
+                                caption=f"🏁 Доступ к тесту закрыт. Итоговый рейтинг сохранён: {n} учеников.\n"
+                                        f"Порядок мест: {RANK_RULE}.")
+    except Exception as e:
+        log.info("итоговый Excel: %s", e)
+
+
+# ---------- честное время: задержки бота и простой не съедают время ученика ----------
+
+def credit_time(attempt_id: int, seconds: float) -> None:
+    """Добавить ученику время на попытку (бот медлил по своей вине). Срок доступа не меняется."""
+    if seconds < 1:
+        return
+    a = db.fetchone("SELECT ct_deadline_at FROM test_attempts WHERE id=?", (int(attempt_id),))
+    dl = parse((a or {}).get("ct_deadline_at"))
+    if not dl:
+        return
+    db.execute("UPDATE test_attempts SET ct_deadline_at=? WHERE id=? AND ct_deadline_at IS NOT NULL",
+               (iso(dl + timedelta(seconds=int(round(seconds)))), int(attempt_id)))
+
+
+def credit_downtime(prev_heartbeat: Optional[datetime], max_minutes: int = 180) -> int:
+    """После перезапуска: сколько бот не работал — столько добавить к идущим попыткам с лимитом
+    времени. Время окончания доступа (конкурса) не меняется. Возвращает число попыток."""
+    if not prev_heartbeat:
+        return 0
+    gap = (now() - prev_heartbeat).total_seconds()
+    if gap < 20:
+        return 0
+    gap = min(gap, max_minutes * 60)
+    # только тем, у кого время ещё шло в момент остановки (истёкшее раньше не продлеваем)
+    rows = db.fetchall("SELECT id FROM test_attempts WHERE access_id IS NOT NULL AND ct_deadline_at IS NOT NULL "
+                       f"AND ct_deadline_at > ? AND status IN ({','.join('?' * len(ACTIVE))})",
+                       (iso(prev_heartbeat), *ACTIVE))
     for r in rows:
-        try:
-            await bot.delete_message(r["chat_id"], r["message_id"])
-        except Exception:
-            pass
-        db.execute("DELETE FROM bot_msg_cleanup WHERE id=?", (r["id"],))
-        await asyncio.sleep(0.04)
+        credit_time(r["id"], gap)
+    if rows:
+        log.warning("Бот не работал %s с — добавлено время %s попыткам", int(gap), len(rows))
     return len(rows)
 
 
 async def tick(bot) -> dict:
-    """Один проход: закрыть истёкшие доступы, завершить попытки по времени, удалить старые вопросы."""
+    """Один проход: закрыть истёкшие доступы, завершить попытки по времени, удалить старые вопросы.
+    v113: попытки завершаются параллельно и в фоне — 2000 закрытий не задерживают остальное."""
     out = {"closed": 0, "ended": 0, "deleted": 0}
     t0 = iso(now())
+    jobs = []
     for acc in db.fetchall("SELECT * FROM test_access WHERE status='active' AND end_at IS NOT NULL AND end_at<=?", (t0,)):
         update(acc["id"], status="closed", closed_at=t0)
         out["closed"] += 1
-        for a in db.fetchall("SELECT id FROM test_attempts WHERE access_id=? AND status IN "
-                             f"({','.join('?' * len(ACTIVE))})", (acc["id"], *ACTIVE)):
-            if await end_attempt(bot, a["id"], "closed"):
-                out["ended"] += 1
-        await mark_post_closed(bot, get(acc["id"]))
-    for a in db.fetchall("SELECT id FROM test_attempts WHERE access_id IS NOT NULL AND ct_deadline_at IS NOT NULL "
-                         f"AND ct_deadline_at<=? AND status IN ({','.join('?' * len(ACTIVE))})", (t0, *ACTIVE)):
-        if await end_attempt(bot, a["id"], "time"):
-            out["ended"] += 1
+        jobs.append(asyncio.ensure_future(close_and_finish(bot, acc["id"], "closed")))
+    # попытки закрытого доступа, оставшиеся после перезапуска посреди закрытия
+    left = [r["id"] for r in db.fetchall(
+        "SELECT a.id FROM test_attempts a JOIN test_access t ON t.id=a.access_id WHERE t.status IN ('closed','deleted') "
+        f"AND a.status IN ({','.join('?' * len(ACTIVE))})", ACTIVE)]
+    late = [r["id"] for r in db.fetchall(
+        "SELECT id FROM test_attempts WHERE access_id IS NOT NULL AND ct_deadline_at IS NOT NULL "
+        f"AND ct_deadline_at<=? AND status IN ({','.join('?' * len(ACTIVE))})", (t0, *ACTIVE))]
+    if left:
+        jobs.append(asyncio.ensure_future(finish_attempts(bot, [i for i in left if i not in _ending], "closed")))
+    if late:
+        out["ended"] = len(late)
+        jobs.append(asyncio.ensure_future(
+            finish_attempts(bot, [i for i in late if i not in left and i not in _ending], "time")))
+    if jobs:
+        # немного подождать: обычно всё успевает за секунды; при тысячах учеников дорабатывает в фоне,
+        # а следующий проход (сроки других попыток) не ждёт его
+        await asyncio.wait(jobs, timeout=TICK_WAIT)
+    try:
+        from services import test_runner as _tr
+        out["revived"] = await _tr.revive_stalled(bot)
+        from services import group_runs as _grs
+        out["group_runs"] = await _grs.tick(bot)          # v114: запланированные тесты в группах
+        out["results"] = await resend_missing_results(bot)
+    except Exception as e:
+        log.warning("revive: %s", e)
     out["deleted"] = await _cleanup(bot)
+    db.execute("DELETE FROM bot_msg_cleanup WHERE state IN ('done','fail') AND done_at < ?",
+               (iso(now() - timedelta(days=14)),))
     return out
 
 
@@ -881,7 +1460,8 @@ async def loop(bot) -> None:
 
 # ===================== аналитика и Excel =====================
 
-STATUS_RU = {"time": "время истекло", "closed": "доступ закрыт", "left": "вышел из канала"}
+STATUS_RU = {"time": "время истекло", "closed": "доступ закрыт", "left": "вышел из канала",
+             "closed_admin": "завершено администратором"}
 
 
 def _status(a: dict) -> str:
@@ -960,7 +1540,8 @@ def results_xlsx(access_id: int) -> Optional[tuple]:
     for i, r in enumerate(lb, 1):
         a, s = r["attempt"], r["s"]
         rating.append([i, _who(a), a["tg_id"], " ".join(x for x in (a.get("first_name"), a.get("last_name")) if x),
-                       s["score"], s["max"], s["percent"], duration_text(s["seconds"]), r["tries"],
+                       s["score"], s["max"], s["percent"], duration_text(s["rank_seconds"]),
+                       duration_text(s["seconds"]), r["tries"],
                        _local(a.get("start_time")), _local(a.get("end_time")), _status(a)])
     atts = db.fetchall("SELECT a.*, u.tg_id, u.username, u.first_name, u.last_name FROM test_attempts a "
                        "JOIN users u ON u.id=a.user_id WHERE a.access_id=? ORDER BY a.id", (acc["id"],))
@@ -977,11 +1558,17 @@ def results_xlsx(access_id: int) -> Optional[tuple]:
     qrows = [[h["n"], (h["text"] or "")[:200], h["answered"], h["pct"], h["common_wrong"]]
              for h in sorted(question_stats(acc["id"]), key=lambda x: x["n"])]
     blob = xlsx_writer.build_book([
-        ("Рейтинг", ["Место", "Ученик", "Telegram ID", "Имя", "Баллы", "Макс", "%", "Время", "Попыток", "Начало",
-                     "Окончание", "Статус"], rating),
+        ("Рейтинг", ["Место", "Ученик", "Telegram ID", "Имя", "Баллы", "Макс", "%", "Время на ответы",
+                     "Длительность", "Попыток", "Начало", "Окончание", "Статус"], rating),
         ("Все попытки", ["Ученик", "Telegram ID", "Попытка №", "Начало", "Окончание", "Длительность", "Верно",
                          "Неверно", "Без ответа", "Баллы", "Макс", "%", "Статус"], all_rows),
-        ("Вопросы", ["№", "Вопрос", "Ответили", "Верно %", "Частый неверный ответ"], qrows)])
+        ("Вопросы", ["№", "Вопрос", "Ответили", "Верно %", "Частый неверный ответ"], qrows)]
+        + ([("Итог при закрытии", ["Место", "Ученик", "Telegram ID", "Баллы", "Макс", "%", "Время на ответы",
+                                   "Попыток", "Попытка №"],
+             [[r["place"], r["who"], r["tg_id"], r["score"], r["max"], r["percent"], duration_text(r["rank_seconds"]),
+               r["tries"], r["attempt_id"]] for r in final_rows(acc["id"])])] if final_rows(acc["id"]) else [])
+        + [("Правило мест", ["Как считается место"], [[RANK_RULE], ["Время на ответы — сумма времени от показа "
+                                                                   "вопроса до ответа; задержки бота не входят."]])])
     safe = re.sub(r"[\\/:*?\"<>|\n\r\t]+", " ", test.get("title") or "тест").strip()[:50]
     return blob, f"Рейтинг — {safe}.xlsx", len(rating)
 

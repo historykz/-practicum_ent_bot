@@ -2125,6 +2125,8 @@ def sweep(now: datetime = None) -> dict:
 
 
 async def loop(bot) -> None:
+    from services import tg_flow as _tgf
+    _tgf.set_priority(_tgf.LOW)        # v113: фоновые рассылки — после вопросов конкурса
     await asyncio.sleep(30)
     last_sweep = 0.0
     while True:

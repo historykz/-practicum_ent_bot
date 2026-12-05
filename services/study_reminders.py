@@ -435,6 +435,8 @@ def _admin_ids() -> list:
 
 async def loop(bot) -> None:
     """Просыпается раз в полчаса: рассылает напоминания и дневной отчёт."""
+    from services import tg_flow as _tgf
+    _tgf.set_priority(_tgf.LOW)        # v113: фоновые рассылки — после вопросов конкурса
     await asyncio.sleep(60)          # даём боту спокойно подняться
     last_report_date = ""
     while True:

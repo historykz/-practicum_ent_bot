@@ -45,8 +45,11 @@ logger = logging.getLogger(__name__)
 _timers: dict[int, asyncio.Task] = {}
 # Блокировки против гонки при быстром нажатии (attempt_id -> Lock)
 _answer_locks: dict[int, asyncio.Lock] = {}
-# Время последнего ответа (attempt_id -> timestamp) для задержки 1 сек
-_last_answer_time: dict[int, float] = {}
+# Время последнего ответа: attempt_id -> {question_id: timestamp} (анти-двойное нажатие).
+# v113: по попытке, чтобы при завершении чистить за O(1), а не перебирать все ключи всех учеников
+_last_answer_time: dict[int, dict] = {}
+# v113: какие опросы открыты у попытки (attempt_id -> {poll_id}) — без перебора всех опросов бота
+_attempt_polls: dict[int, set] = {}
 
 
 def _get_answer_lock(attempt_id: int) -> asyncio.Lock:
@@ -59,7 +62,19 @@ def _get_answer_lock(attempt_id: int) -> asyncio.Lock:
 _active_messages: dict[int, tuple[int, int]] = {}
 # Quiz Poll: poll_id -> {attempt_id, question_id, option_order}
 # option_order — список option_id в том порядке, в котором показаны в poll
-_poll_map: dict[str, dict] = {}
+class _PollMap(dict):
+    """poll_id -> данные опроса. v113: любая запись сама попадает в указатель «опросы попытки»
+    (_attempt_polls), кто бы её ни сделал, — закрытие старого опроса не перебирает все опросы бота."""
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        try:
+            _attempt_polls.setdefault(value.get("attempt_id"), set()).add(key)
+        except Exception:
+            pass
+
+
+_poll_map: dict = _PollMap()
 # attempt_id → [(chat_id, msg_id), ...] — для удаления Quiz Poll после завершения приватного теста
 _private_poll_msgs: dict[int, list[tuple[int, int]]] = {}
 
@@ -357,12 +372,15 @@ async def _stop_active_poll(bot: Optional[Bot], attempt_id: int,
     Один вопрос — один активный опрос: после ответа, таймаута, паузы или
     прерывания старый опрос голоса больше не принимает.
     """
-    for poll_id, info in list(_poll_map.items()):
-        if info.get("attempt_id") != attempt_id:
+    for poll_id in list(_attempt_polls.get(attempt_id) or ()):
+        info = _poll_map.get(poll_id)
+        if info is None or info.get("attempt_id") != attempt_id:
+            _attempt_polls.get(attempt_id, set()).discard(poll_id)
             continue
         if question_id is not None and info.get("question_id") != question_id:
             continue
         _poll_map.pop(poll_id, None)
+        _attempt_polls.get(attempt_id, set()).discard(poll_id)
         if close and bot is not None:
             try:
                 await bot.stop_poll(info["chat_id"], info["msg_id"])
@@ -390,6 +408,64 @@ async def _safe_advance(bot: Bot, attempt_id: int, chat_id: int, coro_factory) -
 
 
 async def send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> None:
+    """v113: вопросы теста идут в очереди Telegram первыми (services/tg_flow, HIGH)."""
+    from services import tg_flow as _tf
+    _sending[attempt_id] = time.time()
+    try:
+        with _tf.priority(_tf.HIGH):
+            await _send_current_question(bot, attempt_id, chat_id)
+    finally:
+        _sending.pop(attempt_id, None)
+
+
+_sending: dict = {}           # attempt_id -> когда начали слать вопрос (v113, для revive_stalled)
+# Момент запуска процесса: продолжать «после перезапуска» можно только то, что началось ДО него
+_BOOT_ISO = __import__("datetime").datetime.utcnow().isoformat(timespec="seconds")
+
+
+async def revive_stalled(bot: Bot, min_quiet: int = 30) -> int:
+    """v113: тест по доступу «встал» — попытка идёт, а открытого вопроса нет (вопрос не ушёл: Telegram
+    был недоступен дольше всех повторов). Присылаем текущий вопрос заново. Пауза апелляции не трогается."""
+    now_t = time.time()
+    # память: замки и анти-дабл давно не отвечавших попыток (поздние/двойные голоса после конца теста)
+    for aid in [a for a, per in list(_last_answer_time.items())
+                if per and now_t - max(per.values()) > 600 and a not in _timers and a not in _sending]:
+        lk = _answer_locks.get(aid)
+        if lk is None or not lk.locked():
+            _answer_locks.pop(aid, None)
+            _last_answer_time.pop(aid, None)
+    rows = db.fetchall("SELECT a.id, a.start_time, u.tg_id FROM test_attempts a JOIN users u ON u.id=a.user_id "
+                       "WHERE a.status='in_progress' AND a.access_id IS NOT NULL AND COALESCE(a.via,'')<>'link'")
+    n = 0
+    for r in rows:
+        aid = r["id"]
+        t_ = _timers.get(aid)
+        if (t_ is not None and not t_.done()) or aid in _sending or aid in _answer_locks and _answer_locks[aid].locked():
+            continue
+        last = max([float(i.get("sent_at") or 0) for pid in (_attempt_polls.get(aid) or ())
+                    for i in [_poll_map.get(pid) or {}]] + [0.0])
+        if last and now_t - last < min_quiet:
+            continue
+        if not last:
+            pr = db.fetchone("SELECT MAX(created_at) AS t FROM poll_routes WHERE kind='private' AND "
+                             "json_extract(data, '$.attempt_id')=?", (aid,))
+            from datetime import datetime as _dt
+            try:
+                lt = _dt.fromisoformat((pr or {}).get("t") or (r.get("start_time") or ""))
+                if (_dt.utcnow() - lt).total_seconds() < min_quiet:
+                    continue
+            except (ValueError, TypeError):
+                pass
+        logger.warning("Попытка %s стояла без вопроса — присылаю текущий вопрос заново", aid)
+        try:
+            await send_current_question(bot, aid, r["tg_id"])
+            n += 1
+        except Exception as e:
+            logger.warning("revive %s: %s", aid, e)
+    return n
+
+
+async def _send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> None:
     """Отправляет текущий вопрос родным опросом Telegram и запускает таймер.
 
     Один правильный вариант → Quiz Poll: Telegram сам подсвечивает ответ.
@@ -397,6 +473,7 @@ async def send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> None
     отмечает варианты и жмёт встроенную кнопку «Проголосовать», а бот сверяет
     набор целиком. Инлайн-кнопок для выбора ответа нет ни в одном случае.
     """
+    t_req = time.monotonic()
     attempt = get_attempt(attempt_id)
     if not attempt or attempt["status"] != "in_progress":
         return
@@ -429,7 +506,7 @@ async def send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> None
             "UPDATE test_attempts SET current_question_index=current_question_index+1 WHERE id=?",
             (attempt_id,),
         )
-        await send_current_question(bot, attempt_id, chat_id)
+        await _send_current_question(bot, attempt_id, chat_id)
         return
 
     # Старый опрос этой попытки, если вдруг остался открытым, закрываем:
@@ -447,7 +524,7 @@ async def send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> None
     extra_text, poll_q, poll_opts, lettered = _poll_payload(
         q.get("text") or "", options, n, total, lang)
     protected = bool(test.get("is_private") or test.get("is_paid"))
-    sent_ids: list[int] = []
+    sent_ids: list = []
     # v111: вопрос картинкой с персональным водяным знаком, в опросе — только буквы
     from services import channel_tests as _ct
     img_mode = _ct.attempt_format(attempt, test) == "image"
@@ -459,16 +536,55 @@ async def send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> None
             poll_q = "Барлық дұрыс жауаптарды таңдаңыз:" if is_multi else "Дұрыс жауапты таңдаңыз:"
         else:
             poll_q = "Выберите все правильные ответы:" if is_multi else "Выберите правильный ответ:"
-        u_w = db.fetchone("SELECT tg_id, username FROM users WHERE id=?", (attempt["user_id"],)) or {}
+        u_w = db.fetchone("SELECT tg_id, username, first_name, last_name FROM users WHERE id=?",
+                          (attempt["user_id"],)) or {}
+        from services.question_image import display_name as _dn
+        wm_name = _dn("", u_w.get("first_name") or "", u_w.get("last_name") or "")
+        if int(u_w.get("tg_id") or 0) != int(chat_id):
+            # v113: картинка со знаком уходит только самому ученику; чужой чат — ошибка, знак не рисуем
+            logger.error("Вопрос картинкой: чат %s не совпадает с учеником %s (попытка %s) — шлю текстом",
+                         chat_id, u_w.get("tg_id"), attempt_id)
+            img_mode = False
+            extra_text, poll_q, poll_opts, lettered = _poll_payload(q.get("text") or "", options, n, total, lang)
 
+    # v113: каждое сообщение вопроса записываем к удалению СРАЗУ после отправки. Раньше — в конце,
+    # после опроса: если бот падал, пока опрос ждал очереди Telegram, уже ушедшая картинка
+    # оставалась у ученика навсегда, и «🧹 Удалить у всех» её не находила.
+    track_del = bool(img_mode or attempt.get("access_id"))
+    if track_del:
+        # v114: одно время удаления на всю попытку — начало попытки + 24 ч
+        _del_at = _ct.media_delete_at(attempt) if img_mode else None
+
+    class _Sent(list):
+        def append(self, mid):
+            super().append(mid)
+            if track_del and mid:
+                try:
+                    _ct.schedule_delete(chat_id, [mid], _del_at, access_id=attempt.get("access_id"),
+                                        attempt_id=attempt_id, test_id=attempt["test_id"])
+                except Exception as _e:
+                    logger.warning("запись сообщения к удалению: %s", _e)
+    sent_ids = _Sent()
     header = t("question_progress", lang, n=n, total=total, sec=seconds)
+    controls = question_controls_kb(attempt_id, qid, lang, allow_pause=not attempt.get("access_id"))
+    # v113: конкурс (доступ по каналу/ссылке) текстом — вопрос, номер и кнопки в одном опросе:
+    # 1 сообщение на вопрос вместо 2 (Telegram пропускает ~30 сообщений в секунду на всех)
+    photo_any = q.get("photo_file_id") or q.get("image_file_id")
+    compact = bool(attempt.get("access_id")) and not img_mode and not extra_text and not photo_any
+    if compact:
+        prefix = f"{n}/{total}. "
+        if len(prefix) + len(poll_q) <= POLL_QUESTION_LIMIT:
+            poll_q = prefix + poll_q
+    poll_kb = controls if compact else None
     try:
-        m = await bot.send_message(
-            chat_id=chat_id, text=header, parse_mode="HTML",
-            reply_markup=question_controls_kb(attempt_id, qid, lang,
-                                              allow_pause=not attempt.get("access_id")),
-            protect_content=PROTECT_CONTENT)
-        sent_ids.append(m.message_id)
+        if not img_mode and not compact:
+            m = await bot.send_message(
+                chat_id=chat_id, text=header, parse_mode="HTML",
+                reply_markup=controls,
+                protect_content=PROTECT_CONTENT)
+            sent_ids.append(m.message_id)
+        # v113: в режиме картинок заголовок «Вопрос N/M · время» и кнопки «Апелляция / Стоп» — подписью
+        # к самой картинке вопроса: на вопрос 2 сообщения вместо 3 (Telegram пропускает ~30 в секунду)
 
         # Картинка: прикреплённая (с водяным знаком для защищённых тестов)
         # или авто-рендер формул
@@ -479,9 +595,9 @@ async def send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> None
             from services import question_image as _qi
             from services import watermark_service as _wm
             try:
-                raw = await _wm.download_photo(bot, photo)
-                marked = await asyncio.to_thread(_qi.watermark_photo, raw, u_w.get("username") or "",
-                                                 u_w.get("tg_id") or 0)
+                raw = await _qi.context_photo_bytes(bot, photo)        # v113: качаем один раз на всех
+                marked = await _qi.watermark_photo_async(raw, u_w.get("username") or "", u_w.get("tg_id") or 0,
+                                                         wm_name)
                 pm = await bot.send_photo(chat_id=chat_id, photo=_BIF(marked, filename="c.jpg"), protect_content=True)
             except Exception as e:
                 logger.warning("картинка вопроса %s со знаком: %s", qid, e)
@@ -516,9 +632,11 @@ async def send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> None
         if img_mode:
             from aiogram.types import BufferedInputFile as _BIF
             from services import question_image as _qi
-            img = await asyncio.to_thread(_qi.render_question, q.get("text") or "", [o.get("text") or "" for o in options],
-                                          n, total, u_w.get("username") or "", u_w.get("tg_id") or 0)
-            m = await bot.send_photo(chat_id=chat_id, photo=_BIF(img, filename="q.jpg"), protect_content=True)
+            img = await _qi.render_question_async(q.get("text") or "", [o.get("text") or "" for o in options],
+                                                  n, total, u_w.get("username") or "", u_w.get("tg_id") or 0,
+                                                  name=wm_name)
+            m = await bot.send_photo(chat_id=chat_id, photo=_BIF(img, filename="q.jpg"), protect_content=True,
+                                     caption=header, parse_mode="HTML", reply_markup=controls)
             sent_ids.append(m.message_id)
 
         if extra_text:
@@ -540,6 +658,7 @@ async def send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> None
                 is_anonymous=False,
                 open_period=open_period,
                 protect_content=PROTECT_CONTENT,
+                reply_markup=poll_kb,
             )
         else:
             poll_msg = await bot.send_poll(
@@ -552,6 +671,7 @@ async def send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> None
                 open_period=open_period,
                 explanation=(q.get("explanation") or "")[:200] or None,
                 protect_content=PROTECT_CONTENT,
+                reply_markup=poll_kb,
             )
     except TelegramForbiddenError as e:
         logger.warning("Не удалось отправить вопрос (бот заблокирован): %s", e)
@@ -599,14 +719,22 @@ async def send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> None
         "chat_id": chat_id,
         "msg_id": poll_msg.message_id,
         "sent_at": time.time(),
+        "img": bool(img_mode),
     }
+    _attempt_polls.setdefault(attempt_id, set()).add(poll_msg.poll.id)
     # v110: та же запись в базе — после перезапуска бота ответ на этот вопрос не пропадёт
     from services import poll_routes as _pr
     _pr.save(poll_msg.poll.id, "private", _poll_map[poll_msg.poll.id])
-    if img_mode:
-        # v111: вопросы картинками удаляются из переписки через 24 часа (результаты остаются)
-        from datetime import timedelta as _td
-        _ct.schedule_delete(chat_id, sent_ids, _ct.now() + _td(hours=_ct.DELETE_AFTER_HOURS))
+    if img_mode or attempt.get("access_id"):
+        # v111: вопросы картинками удаляются из переписки через 24 часа (результаты остаются).
+        # v113: сообщения теста по доступу помнятся всегда — для «🧹 Удалить у всех сейчас»
+        _ct.schedule_delete(chat_id, list(sent_ids), _ct.media_delete_at(attempt) if img_mode else None,
+                            access_id=attempt.get("access_id"), attempt_id=attempt_id, test_id=attempt["test_id"])
+    if attempt.get("access_id") and attempt.get("ct_deadline_at"):
+        # v113: вопрос шёл дольше обычного (очередь Telegram, перегрузка) — это время ученику возвращаем
+        lag = time.monotonic() - t_req
+        if lag > 3:
+            _ct.credit_time(attempt_id, lag - 1)
     _active_messages[attempt_id] = (chat_id, poll_msg.message_id)
     if protected:
         # Защищённые тесты: все сообщения вопроса удалим после завершения
@@ -652,22 +780,32 @@ async def _question_timeout(bot: Bot, attempt_id: int, question_id: int,
             return
         # Закрываем опрос: голос после истечения времени не принимается
         await _stop_active_poll(bot, attempt_id, question_id)
-        # Засчитываем пропуск
-        db.execute(
-            "INSERT INTO attempt_answers (attempt_id, question_id, skipped) VALUES (?,?,1)",
-            (attempt_id, question_id),
-        )
-        db.execute(
-            "UPDATE test_attempts SET skipped_answers=skipped_answers+1, "
-            "missed_questions_counter=missed_questions_counter+1, "
-            "current_question_index=current_question_index+1 WHERE id=?",
-            (attempt_id,),
-        )
+        # Засчитываем пропуск (v113: одной транзакцией с переходом к следующему вопросу)
+        with db.transaction() as _c:
+            cur = _c.execute(
+                "INSERT OR IGNORE INTO attempt_answers (attempt_id, question_id, skipped, response_time_ms) "
+                "VALUES (?,?,1,?)",
+                (attempt_id, question_id, int(seconds) * 1000),
+            )
+            if cur.rowcount != 1:
+                return
+            _c.execute(
+                "UPDATE test_attempts SET skipped_answers=skipped_answers+1, "
+                "missed_questions_counter=missed_questions_counter+1, "
+                "current_question_index=current_question_index+1 WHERE id=? AND current_question_index=?",
+                (attempt_id, idx),
+            )
 
         lang = attempt["language"] or "ru"
         try:
-            await bot.send_message(chat_id=chat_id, text=t("question_skipped", lang),
-                                   protect_content=PROTECT_CONTENT)
+            sm = await bot.send_message(chat_id=chat_id, text=t("question_skipped", lang),
+                                        protect_content=PROTECT_CONTENT)
+            from services import channel_tests as _ct
+            _img = _ct.attempt_format(attempt, get_test(attempt["test_id"]) or {}) == "image"
+            if attempt.get("access_id") or _img:
+                _ct.schedule_delete(chat_id, [sm.message_id], _ct.media_delete_at(attempt) if _img else None,
+                                    access_id=attempt.get("access_id"), attempt_id=attempt_id,
+                                    test_id=attempt["test_id"])
         except Exception:
             pass
 
@@ -682,8 +820,63 @@ async def _question_timeout(bot: Bot, attempt_id: int, question_id: int,
                             lambda: send_current_question(bot, attempt_id, chat_id))
 
 
+def _late_answer(attempt: dict, question_id: int, option_id, sent_at: Optional[float]) -> str:
+    """v113: Telegram принимает голос, только пока опрос открыт (open_period), а таймер бота
+    срабатывает чуть позже закрытия опроса. Значит, любой голос, который дошёл до бота, ученик подал
+    вовремя. Под большой нагрузкой голос, поданный в последние секунды, бот мог обработать уже после
+    таймера и записать «пропуск». Здесь такой «пропуск» заменяется настоящим ответом: ответ, счётчики
+    и итог (ct_score) пересчитываются. Чужие и повторные голоса сюда не доходят (маршрут опроса,
+    проверка ученика, «пропуск» меняется только один раз)."""
+    row = db.fetchone("SELECT id, skipped, response_time_ms FROM attempt_answers WHERE attempt_id=? AND question_id=?",
+                      (attempt["id"], question_id))
+    if not row or not row["skipped"]:
+        return "old"
+    from services import answer_check as _ac
+    chosen = _ac.belongs_to_question(question_id, option_id)
+    if not chosen:
+        return "invalid"
+    ok = _ac.is_answer_correct(question_id, chosen)
+    resp = int(max(0.0, time.time() - sent_at) * 1000) if sent_at else 0
+    resp = min(resp or int(row["response_time_ms"] or 0), int(row["response_time_ms"] or 0) or resp)
+    with db.transaction() as _c:
+        cur = _c.execute("UPDATE attempt_answers SET skipped=0, selected_option_id=?, selected_option_ids=?, "
+                         "is_correct=?, response_time_ms=? WHERE id=? AND skipped=1",
+                         (chosen[0], _ac.dump(chosen), 1 if ok else 0, resp, row["id"]))
+        if cur.rowcount != 1:
+            return "already"
+        _c.execute("UPDATE test_attempts SET skipped_answers=MAX(0, skipped_answers-1), "
+                   "correct_answers=correct_answers+?, wrong_answers=wrong_answers+?, "
+                   "score=COALESCE(score,0)+?, missed_questions_counter=0 WHERE id=?",
+                   (1 if ok else 0, 0 if ok else 1, 1 if (ok and attempt["status"] == "finished") else 0,
+                    attempt["id"]))
+    if attempt["status"] == "finished" and attempt.get("access_id"):
+        try:
+            from services import channel_tests as _ct
+            _ct.store_score(attempt["id"])
+        except Exception as e:
+            logger.warning("пересчёт итога попытки %s: %s", attempt["id"], e)
+    logger.warning("Попытка %s: голос на вопрос %s дошёл после таймера — засчитан вместо пропуска (%s)",
+                   attempt["id"], question_id, "верно" if ok else "неверно")
+    return "late"
+
+
+def _heal_stuck(attempt_id: int, idx: int) -> None:
+    """Ответ на текущий вопрос уже есть, а индекс не сдвинут — сдвинуть и пересчитать счётчики
+    по самим ответам (они — источник правды)."""
+    try:
+        with db.transaction() as _c:
+            r = _c.execute("SELECT SUM(is_correct=1 AND COALESCE(skipped,0)=0), SUM(is_correct=0 AND COALESCE(skipped,0)=0), "
+                           "SUM(COALESCE(skipped,0)=1) FROM attempt_answers WHERE attempt_id=?", (attempt_id,)).fetchone()
+            _c.execute("UPDATE test_attempts SET correct_answers=?, wrong_answers=?, skipped_answers=?, "
+                       "current_question_index=current_question_index+1 WHERE id=? AND current_question_index=?",
+                       (int(r[0] or 0), int(r[1] or 0), int(r[2] or 0), attempt_id, idx))
+        logger.warning("Попытка %s: ответ был, а вопрос не сдвинут — исправлено", attempt_id)
+    except Exception as e:
+        logger.warning("исправление попытки %s: %s", attempt_id, e)
+
+
 async def process_answer(bot: Bot, attempt_id: int, question_id: int,
-                        option_id, chat_id: int, after_record=None) -> str:
+                        option_id, chat_id: int, after_record=None, sent_at: Optional[float] = None) -> str:
     """
     Обрабатывает ответ пользователя.
 
@@ -697,22 +890,37 @@ async def process_answer(bot: Bot, attempt_id: int, question_id: int,
     async with lock:
         # Анти-дабл только для ПОВТОРНОГО тапа по ТОМУ ЖЕ вопросу.
         # Ключ — (attempt_id, question_id), чтобы новый вопрос не блокировался.
-        import time as _t
-        now = _t.time()
-        key = (attempt_id, question_id)
-        last = _last_answer_time.get(key, 0)
+        now = time.time()
+        per = _last_answer_time.setdefault(attempt_id, {})
+        last = per.get(question_id, 0)
         if now - last < 0.4:
             return "already"
-        _last_answer_time[key] = now
-        return await _process_answer_inner(bot, attempt_id, question_id,
-                                            option_id, chat_id, after_record)
+        per[question_id] = now
+        t0 = time.perf_counter()
+        res = await _process_answer_inner(bot, attempt_id, question_id,
+                                          option_id, chat_id, after_record, sent_at)
+        if res == "late":
+            a_l = get_attempt(attempt_id)
+            if a_l and a_l.get("access_id") and a_l.get("result_msg_id"):
+                from services import channel_tests as _ct
+                await _ct.refresh_result(bot, attempt_id)      # итог уже у ученика — поправить балл
+        try:
+            from services import load_monitor as _lm
+            _lm.note_answer((time.perf_counter() - t0) * 1000, attempt_id)
+        except Exception:
+            pass
+        return res
 
 
 async def _process_answer_inner(bot: Bot, attempt_id: int, question_id: int,
-                                 option_id, chat_id: int, after_record=None) -> str:
+                                 option_id, chat_id: int, after_record=None,
+                                 sent_at: Optional[float] = None) -> str:
     attempt = get_attempt(attempt_id)
     if not attempt:
         return "old"
+    if attempt["status"] in ("finished", "aborted"):
+        # v113: голос пришёл после конца попытки — возможно, его поздно обработали (см. _late_answer)
+        return _late_answer(attempt, question_id, option_id, sent_at)
     if attempt["status"] == "idle":
         # Уборка брошенных попыток (services/stats_service.py) пометила эту
         # попытку «примолкшей» из-за долгой тишины — а человек вот прямо
@@ -732,17 +940,19 @@ async def _process_answer_inner(bot: Bot, attempt_id: int, question_id: int,
     except (ValueError, TypeError):
         qids = []
     idx = attempt["current_question_index"]
-    if idx >= len(qids):
-        return "old"
-    # Только текущий вопрос
-    if qids[idx] != question_id:
-        return "old"
+    if idx >= len(qids) or qids[idx] != question_id:
+        # Не текущий вопрос: либо старый опрос, либо голос, поданный вовремя, но обработанный
+        # после таймера (бот был перегружен) — тогда «пропуск» заменяется настоящим ответом
+        return _late_answer(attempt, question_id, option_id, sent_at)
 
     existing = db.fetchone(
         "SELECT id FROM attempt_answers WHERE attempt_id=? AND question_id=?",
         (attempt_id, question_id),
     )
     if existing:
+        # v113: ответ записан, а переход к следующему вопросу — нет (сбой между ними в старых
+        # версиях). Двигаем тест дальше, ответ второй раз не считаем.
+        _heal_stuck(attempt_id, idx)
         return "already"
 
     # Проверяем правильность. Ответ — это НАБОР отмеченных вариантов:
@@ -752,24 +962,25 @@ async def _process_answer_inner(bot: Bot, attempt_id: int, question_id: int,
     if not chosen:
         return "invalid"
     is_correct = _ac.is_answer_correct(question_id, chosen)
+    resp_ms = int(max(0.0, time.time() - sent_at) * 1000) if sent_at else 0
 
-    db.execute(
-        "INSERT INTO attempt_answers (attempt_id, question_id, selected_option_id, "
-        "selected_option_ids, is_correct) VALUES (?,?,?,?,?)",
-        (attempt_id, question_id, chosen[0], _ac.dump(chosen),
-         1 if is_correct else 0),
-    )
-    if is_correct:
-        db.execute(
-            "UPDATE test_attempts SET correct_answers=correct_answers+1, "
-            "missed_questions_counter=0, current_question_index=current_question_index+1 WHERE id=?",
-            (attempt_id,),
+    # v113: ответ, счётчик и переход к следующему вопросу — одной транзакцией: либо всё, либо ничего.
+    # Индекс сдвигаем, только если он всё ещё на этом вопросе (второй такой же ответ ничего не изменит).
+    with db.transaction() as _c:
+        cur = _c.execute(
+            "INSERT OR IGNORE INTO attempt_answers (attempt_id, question_id, selected_option_id, "
+            "selected_option_ids, is_correct, response_time_ms) VALUES (?,?,?,?,?,?)",
+            (attempt_id, question_id, chosen[0], _ac.dump(chosen),
+             1 if is_correct else 0, resp_ms),
         )
-    else:
-        db.execute(
-            "UPDATE test_attempts SET wrong_answers=wrong_answers+1, "
-            "missed_questions_counter=0, current_question_index=current_question_index+1 WHERE id=?",
-            (attempt_id,),
+        if cur.rowcount != 1:
+            return "already"
+        _c.execute(
+            "UPDATE test_attempts SET " + ("correct_answers=correct_answers+1" if is_correct
+                                           else "wrong_answers=wrong_answers+1") +
+            ", missed_questions_counter=0, current_question_index=current_question_index+1 "
+            "WHERE id=? AND current_question_index=?",
+            (attempt_id, idx),
         )
 
     cancel_timer(attempt_id)
@@ -819,7 +1030,8 @@ async def process_poll_answer(bot: Bot, poll_id: str, option_ids: list[int],
         return
     attempt_id, question_id, chat_id = info["attempt_id"], info["question_id"], info["chat_id"]
     attempt = get_attempt(attempt_id)
-    if not attempt or attempt["status"] not in ("in_progress", "idle"):
+    if not attempt or attempt["status"] not in ("in_progress", "idle", "finished", "aborted"):
+        _poll_map.pop(poll_id, None)          # v113: попытка уже закончена — запись опроса не держим в памяти
         return
     user_row = db.fetchone("SELECT id FROM users WHERE tg_id=?", (user_tg_id,))
     if not user_row or user_row["id"] != attempt["user_id"]:
@@ -850,14 +1062,22 @@ async def process_poll_answer(bot: Bot, poll_id: str, option_ids: list[int],
         try:
             fm = await bot.send_message(chat_id=chat_id, text=text, parse_mode="HTML",
                                         protect_content=PROTECT_CONTENT)
+            if attempt.get("access_id") or info.get("img"):
+                from services import channel_tests as _ct
+                # v114: в тесте картинками — удаляется вместе с картинками (начало попытки + 24 ч)
+                _ct.schedule_delete(chat_id, [fm.message_id], _ct.media_delete_at(attempt) if info.get("img") else None,
+                                    access_id=attempt.get("access_id"), attempt_id=attempt_id,
+                                    test_id=attempt["test_id"])
             if info.get("protected"):
                 _private_poll_msgs.setdefault(attempt_id, []).append(
                     (chat_id, fm.message_id))
         except Exception:
             pass
 
-    result = await process_answer(bot, attempt_id, question_id, chosen, chat_id,
-                                  after_record=_after_record)
+    from services import tg_flow as _tf
+    with _tf.priority(_tf.HIGH):
+        result = await process_answer(bot, attempt_id, question_id, chosen, chat_id,
+                                      after_record=_after_record, sent_at=info.get("sent_at"))
     if result != "ok":
         # 'already' / 'old': ответ уже учтён или вопрос сменился — повторное
         # событие Telegram второй раз не считаем и дальше не двигаем
@@ -880,7 +1100,10 @@ async def resume_after_restart(bot: Bot) -> int:
     from datetime import datetime as _dt, timedelta as _td
     since = (_dt.utcnow() - _td(minutes=RESUME_WINDOW_MINUTES)).isoformat(timespec="seconds")
     latest: dict[int, dict] = {}
-    for r in db.fetchall("SELECT data FROM poll_routes WHERE kind='private' AND created_at >= ?", (since,)):
+    # v113: только опросы, отправленные ДО запуска этого процесса. Раньше попадали и вопросы первых
+    # 15 секунд после запуска — ученик, который только что начал, получал «бот перезапускался» и вопрос дважды
+    for r in db.fetchall("SELECT data FROM poll_routes WHERE kind='private' AND created_at >= ? AND created_at < ?",
+                         (since, _BOOT_ISO)):
         try:
             info = json.loads(r["data"])
             aid = int(info["attempt_id"])
@@ -888,25 +1111,53 @@ async def resume_after_restart(bot: Bot) -> int:
             continue
         if aid not in latest or float(info.get("sent_at") or 0) > float(latest[aid].get("sent_at") or 0):
             latest[aid] = info
-    n = 0
-    for aid, info in latest.items():
+    # v113: тесты по доступу (конкурс) продолжаем, пока не вышло их время, даже если бот лежал
+    # дольше 20 минут; чат — сам ученик (личка)
+    for r in db.fetchall("SELECT a.id, u.tg_id FROM test_attempts a JOIN users u ON u.id=a.user_id "
+                         "JOIN test_access t ON t.id=a.access_id WHERE a.status='in_progress' AND t.status='active' "
+                         "AND a.start_time < ?", (_BOOT_ISO,)):
+        if r["id"] not in latest:
+            latest[r["id"]] = {"attempt_id": r["id"], "chat_id": r["tg_id"], "question_id": None, "msg_id": None}
+    sem = asyncio.Semaphore(20)
+    counter = {"n": 0}
+    for aid in latest:
+        _sending.setdefault(aid, time.time())      # пока ждут очереди — revive_stalled их не трогает
+
+    async def _one(aid: int, info: dict) -> None:
+        try:
+            async with sem:
+                if await _resume_one(bot, aid, info):
+                    counter["n"] += 1
+        finally:
+            _sending.pop(aid, None)
+    from services import tg_flow as _tf
+    with _tf.priority(_tf.HIGH):
+        await asyncio.gather(*(_one(aid, info) for aid, info in latest.items()))
+    n = counter["n"]
+    if n:
+        logger.warning("После перезапуска продолжено тестов в личке: %s", n)
+    return n
+
+
+async def _resume_one(bot: Bot, aid: int, info: dict) -> bool:
+    if True:
         t_ = _timers.get(aid)
         if t_ is not None and not t_.done():
-            continue                                   # тест уже идёт в этом процессе (ответ дошёл и двинул его)
+            return False                               # тест уже идёт в этом процессе (ответ дошёл и двинул его)
         attempt = get_attempt(aid)
         if not attempt or attempt["status"] != "in_progress" or (attempt.get("via") or "") == "link":
-            continue
+            return False
         try:
             qids = json.loads(attempt["question_order"] or "[]")
         except (ValueError, TypeError):
-            continue
+            return False
         idx = attempt["current_question_index"]
         if idx >= len(qids):
-            continue
+            return False
         chat_id = info.get("chat_id")
         if not chat_id:
-            continue
-        if qids[idx] == info.get("question_id"):
+            return False
+        if info.get("msg_id") and qids[idx] == info.get("question_id"):
             try:
                 await bot.stop_poll(chat_id, info.get("msg_id"))   # старый опрос этого вопроса закрываем
             except Exception:
@@ -920,13 +1171,10 @@ async def resume_after_restart(bot: Bot) -> int:
             pass
         try:
             await send_current_question(bot, aid, chat_id)
-            n += 1
+            return True
         except Exception as e:
             logger.warning("продолжение теста %s после перезапуска: %s", aid, e)
-        await asyncio.sleep(0.05)
-    if n:
-        logger.warning("После перезапуска продолжено тестов в личке: %s", n)
-    return n
+        return False
 
 
 async def pause_attempt(bot: Bot, attempt_id: int, chat_id: int) -> None:
@@ -965,12 +1213,16 @@ async def resume_attempt(bot: Bot, attempt_id: int, chat_id: int) -> None:
 async def abort_attempt(bot: Bot, attempt_id: int, chat_id: int) -> None:
     """Завершить досрочно."""
     cancel_timer(attempt_id)
-    await _stop_active_poll(bot, attempt_id)
+    # v113: статус — сразу, до запросов к Telegram (под нагрузкой они ждут очереди): иначе
+    # revive_stalled видел «попытка идёт, вопроса нет» и присылал вопрос заново
     db.execute(
         "UPDATE test_attempts SET status='aborted', end_time=? WHERE id=?",
         (now_iso(), attempt_id),
     )
-    await finalize_attempt(bot, attempt_id, chat_id, aborted=True)
+    from services import tg_flow as _tf
+    with _tf.priority(_tf.HIGH):
+        await _stop_active_poll(bot, attempt_id)
+        await finalize_attempt(bot, attempt_id, chat_id, aborted=True)
 
 
 async def finalize_attempt(bot: Bot, attempt_id: int, chat_id: int,
@@ -978,13 +1230,22 @@ async def finalize_attempt(bot: Bot, attempt_id: int, chat_id: int,
     """Подсчёт и отправка результатов."""
     cancel_timer(attempt_id)
     await _stop_active_poll(bot, attempt_id, close=False)
-    # Чистим блокировки ответов (ключи вида (attempt_id, question_id))
+    # Чистим память попытки: блокировки, анти-дабл, открытые опросы
     _answer_locks.pop(attempt_id, None)
-    for k in list(_last_answer_time.keys()):
-        if isinstance(k, tuple) and k[0] == attempt_id:
-            _last_answer_time.pop(k, None)
-        elif k == attempt_id:
-            _last_answer_time.pop(k, None)
+    _last_answer_time.pop(attempt_id, None)
+    _attempt_polls.pop(attempt_id, None)
+    _active_messages.pop(attempt_id, None)
+    # v113: итог считается и отправляется ровно один раз. Конец времени, закрытие доступа и
+    # последний ответ могут прийти одновременно — раньше ученик получал итог дважды.
+    # Если прошлый подсчёт оборвался (бот упал между отметкой и итогом) — попытка всё ещё «идёт»,
+    # и через минуту её можно досчитать заново
+    from datetime import datetime as _dtm, timedelta as _tdm
+    _stale = (_dtm.utcnow() - _tdm(seconds=60)).isoformat(timespec="seconds")
+    claim = db.execute("UPDATE test_attempts SET finalized_at=? WHERE id=? AND (finalized_at IS NULL OR "
+                       "(finalized_at < ? AND status IN ('in_progress','idle','paused','user_paused')))",
+                       (now_iso(), attempt_id, _stale))
+    if getattr(claim, "rowcount", 1) != 1:
+        return
     attempt = get_attempt(attempt_id)
     if not attempt:
         return
@@ -1087,7 +1348,13 @@ async def finalize_attempt(bot: Bot, attempt_id: int, chat_id: int,
         # v111: тест по доступу (канал/ссылка) — свой итог: баллы, время, попытка, место в рейтинге
         _private_poll_msgs.pop(attempt_id, None)
         from services import channel_tests as _ct
+        if status == "finished":
+            _ct.store_score(attempt_id)                 # v113: итог в попытку — рейтинг одним запросом
         await _ct.send_result(bot, attempt_id, chat_id, aborted=aborted)
+        try:
+            _ct.on_attempt_finished(bot, get_attempt(attempt_id) or attempt)
+        except Exception as e:
+            logger.warning("удаление после конца попытки %s: %s", attempt_id, e)
         return
 
     lang = attempt["language"] or "ru"

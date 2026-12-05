@@ -132,9 +132,19 @@ async def main() -> None:
         else:
             log.info("Обязательный канал уже зарегистрирован: %s", ch)
 
+    # v113: TG_API_BASE — свой сервер Bot API (локальный telegram-bot-api или стенд нагрузочной
+    # проверки). Не задан — обычный api.telegram.org, как всегда.
+    _api_base = os.getenv("TG_API_BASE", "").strip()
+    _session = None
+    if _api_base:
+        from aiogram.client.session.aiohttp import AiohttpSession
+        from aiogram.client.telegram import TelegramAPIServer
+        _session = AiohttpSession(api=TelegramAPIServer.from_base(_api_base, is_local=False))
+        log.warning("Bot API: свой сервер %s", _api_base)
     bot = Bot(
         token=config.BOT_TOKEN,
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+        **({"session": _session} if _session else {}),
     )
     # Группа стала супергруппой → новый ID: обновить везде и повторить запрос
     from services.chat_migration import ChatMigrationMiddleware
@@ -146,6 +156,22 @@ async def main() -> None:
         _bc_seed()                  # v112: готовый набор цветов при первом запуске
     except Exception as _e:
         logging.warning("цвета кнопок: %s", _e)
+    # v113: очередь к Telegram (~30 сообщений/с), вопросы теста первыми, повтор при 429 и сбоях сети.
+    # Регистрируется последним — ближе всех к сети, повторяет уже готовый запрос.
+    from services import tg_flow as _tgf
+    try:
+        _tgf.configure(send_rate=float(os.getenv("TG_SEND_RATE", "0") or 0) or None,
+                       delete_rate=float(os.getenv("TG_DELETE_RATE", "0") or 0) or None)
+    except ValueError:
+        pass
+    bot.session.middleware(_tgf.FlowMiddleware())
+    # v113: бот не работал (деплой, сбой) — время простоя возвращаем идущим попыткам с лимитом времени
+    from services import load_monitor as _lmon
+    try:
+        from services import channel_tests as _cts0
+        _cts0.credit_downtime(_lmon.read_prev_heartbeat())
+    except Exception as _e:
+        logging.warning("зачёт простоя: %s", _e)
     dp = Dispatcher()
 
     # Глобальный обработчик ошибок — снимает «загрузку» и не даёт боту падать
@@ -357,6 +383,8 @@ async def main() -> None:
     # v111: доступ к тестам по каналу — закрытие по сроку, время на попытку, удаление вопросов через 24 ч
     from services import channel_tests as _cts
     asyncio.create_task(_cts.loop(bot))
+    # v113: «📟 Нагрузка сейчас», тревоги владельцу, пульс для зачёта простоя
+    asyncio.create_task(_lmon.loop(bot))
 
     # v110: тесты в личке, оборванные перезапуском, продолжаем с того же вопроса
     from services import test_runner as _trn

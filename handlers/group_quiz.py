@@ -454,6 +454,16 @@ async def cmd_launch_test(message: Message, m):
 
 # ============ Игрок присоединяется ============
 
+@router.callback_query(F.data.startswith("gqa:"))
+async def cb_image_answer(call: CallbackQuery, bot: Bot):
+    """v114: ответ кнопкой под вопросом-картинкой в чате — у каждого свой, видит только он."""
+    text = await group_quiz_service.on_image_answer(bot, call)
+    try:
+        await call.answer(text or None)
+    except Exception:
+        pass
+
+
 @router.callback_query(F.data.startswith("gq:join:"))
 async def cb_gq_join(call: CallbackQuery):
     try:

@@ -46,8 +46,10 @@ class AntiSpamMiddleware(BaseMiddleware):
         # ВАЖНЫЕ callback'и пропускаем без anti-spam:
         # онбординг, выбор языка, отмена — иначе юзер не сможет пройти первый /start
         if isinstance(event, CallbackQuery) and event.data:
+            # v114: «gqa:» — ответ кнопкой в тесте в чате: его нельзя глотать молча (повтор и так
+            # не засчитывается — это проверяет база), иначе ответ, нажатый сразу после «Пройти тест», терялся
             critical_prefixes = ("onb:", "setlang:", "cancel",
-                                  "tpz:", "tap:", "tps:", "apl:")
+                                  "tpz:", "tap:", "tps:", "apl:", "gqa:")
             if any(event.data.startswith(p) for p in critical_prefixes):
                 return await handler(event, data)
 
