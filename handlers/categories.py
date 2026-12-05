@@ -130,6 +130,7 @@ async def cb_cat_open(call: CallbackQuery, state: FSMContext = None):
         kb.button(text="🔒 Сделать приватным", callback_data=f"cat:priv:{cat_id}:1")
     kb.button(text=f"👥 Кто выбрал ({st['chosen']})", callback_data=f"cat:users:{cat_id}:0")
     kb.button(text=f"📝 Тесты раздела ({st['tests']})", callback_data=f"cat:tests:{cat_id}:0")
+    kb.button(text="📊 Результаты раздела в Excel", callback_data=f"rexp:c:{cat_id}")
     if is_req:
         kb.button(text="🎓 Сделать профильным", callback_data=f"cat:req:{cat_id}:0")
     else:

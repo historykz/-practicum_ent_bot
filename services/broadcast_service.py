@@ -650,6 +650,15 @@ def _mark(bid: int, tg_id: int, status: str, message_id, error: str) -> None:
                    (tg_id,))
     elif status in (R_BLOCKED, R_DEACTIVATED):
         db.execute("UPDATE users SET bot_blocked=1 WHERE tg_id=?", (tg_id,))
+    # v109: то же состояние для честного подсчёта пользователей
+    try:
+        from services import user_census as _uc
+        _st = {R_SENT: _uc.OK, R_BLOCKED: _uc.BLOCKED, R_DEACTIVATED: _uc.DEACTIVATED,
+               R_NOT_STARTED: _uc.NOT_STARTED, R_NOT_FOUND: _uc.NOT_STARTED}.get(status)
+        if _st:
+            _uc.set_status(tg_id, _st)
+    except Exception:
+        pass
 
 
 def _pending(bid: int, status: str = R_PENDING) -> list:

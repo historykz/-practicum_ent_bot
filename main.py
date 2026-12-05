@@ -211,6 +211,10 @@ async def main() -> None:
     dp.include_router(_rewards_admin.router)  # вознаграждения: суммы и причины вводятся текстом
     from handlers import sub_gate as _sub_gate
     dp.include_router(_sub_gate.router)       # обязательная подписка в группах: админка и «Проверить подписку»
+    from handlers import census as _census
+    dp.include_router(_census.router)          # v109: честный подсчёт пользователей
+    from handlers import results_export as _results_export
+    dp.include_router(_results_export.router)  # v109: результаты тестов и разделов в Excel
     from handlers import store_admin as _store_admin
     dp.include_router(_store_admin.router)    # v104: витрина — заявки на покупку курса (кнопки под чеком)
     from handlers import site_bg_admin as _site_bg_admin

@@ -461,6 +461,7 @@ def admin_test_actions_kb(test_id: int, lang: str, is_private: bool = False,
     kb.button(text="🃏🧠 Режимы (Карточки/Заучивание)", callback_data=f"admmodes:{test_id}")
     kb.button(text="➕ Дописать вопросы из .txt", callback_data=f"admappend_star:{test_id}")
     kb.button(text="📤 Экспорт в .txt (со *)", callback_data=f"admexport_star:{test_id}")
+    kb.button(text="📊 Результаты в Excel (по темам)", callback_data=f"rexp:t:{test_id}")
     kb.button(text="📤 Экспорт JSON", callback_data=f"admexport_json:{test_id}")
     kb.button(text="📋 Черновики", callback_data=f"admdrafts:{test_id}")
     if is_private:

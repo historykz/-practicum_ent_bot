@@ -78,3 +78,53 @@ def build(headers: list, rows: list, sheet: str = "Лист1") -> bytes:
         for name, data in files.items():
             z.writestr(name, data)
     return buf.getvalue()
+
+
+def build_grouped(fixed: list, groups: list, sub: list, rows: list, sheet: str = "Лист1",
+                  tail: list = ()) -> bytes:
+    """Таблица с шапкой в две строки (v109, экспорт результатов):
+         fixed  — колонки слева на обе строки шапки (например «№», «Ученик»);
+         groups — заголовки групп, каждая над len(sub) колонками (например темы);
+         sub    — подписи колонок внутри группы (например «баллы», «%»);
+         tail   — колонки справа на обе строки шапки (например «Итого баллы»).
+    Ячейки группы объединены, две строки шапки и левые колонки закреплены."""
+    n_fixed, n_sub = len(fixed), len(sub)
+    width = n_fixed + len(groups) * n_sub + len(tail)
+    top = list(fixed) + [g for g in groups for _ in range(n_sub)] + list(tail)
+    second = [""] * n_fixed + [s for _ in groups for s in sub] + [""] * len(tail)
+    widths = [len(str(h)) for h in top]
+    for i in range(width):
+        if second[i]:
+            widths[i] = max(len(str(second[i])) + 2, 7)
+    for r in rows:
+        for i, v in enumerate(r[:width]):
+            widths[i] = max(widths[i], min(40, len(str(v if v is not None else ""))))
+    for gi, g in enumerate(groups):                     # длинное название группы — на её колонки
+        start = n_fixed + gi * n_sub
+        need = min(60, len(str(g)) + 2)
+        have = sum(widths[start:start + n_sub])
+        if have < need:
+            widths[start] += need - have
+    cols = "".join(f'<col min="{i + 1}" max="{i + 1}" width="{min(w, 40) + 3}" customWidth="1"/>' for i, w in enumerate(widths))
+    body = ['<row r="1">' + "".join(_cell(f"{_col(i)}1", h, 1) for i, h in enumerate(top)) + "</row>",
+            '<row r="2">' + "".join(_cell(f"{_col(i)}2", h, 1) for i, h in enumerate(second)) + "</row>"]
+    for n, r in enumerate(rows, start=3):
+        body.append(f'<row r="{n}">' + "".join(_cell(f"{_col(i)}{n}", v) for i, v in enumerate(r[:width])) + "</row>")
+    merges = [f'{_col(i)}1:{_col(i)}2' for i in range(n_fixed)]
+    merges += [f'{_col(n_fixed + gi * n_sub)}1:{_col(n_fixed + gi * n_sub + n_sub - 1)}1' for gi in range(len(groups)) if n_sub > 1]
+    merges += [f'{_col(n_fixed + len(groups) * n_sub + i)}1:{_col(n_fixed + len(groups) * n_sub + i)}2' for i in range(len(tail))]
+    merge_xml = (f'<mergeCells count="{len(merges)}">' + "".join(f'<mergeCell ref="{m}"/>' for m in merges) + '</mergeCells>') if merges else ""
+    split = f'xSplit="{n_fixed}" ' if n_fixed else ""
+    sheet_xml = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                 '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                 f'<sheetViews><sheetView workbookViewId="0"><pane {split}ySplit="2" topLeftCell="{_col(n_fixed)}3" '
+                 'activePane="bottomRight" state="frozen"/></sheetView></sheetViews>'
+                 f'<cols>{cols}</cols><sheetData>{"".join(body)}</sheetData>{merge_xml}</worksheet>')
+    # Оболочку (стили, книга) берём у обычного build: подменяем только лист
+    base = build(["x"], [], sheet)
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(base)) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
+        for item in src.infolist():
+            data = sheet_xml if item.filename == "xl/worksheets/sheet1.xml" else src.read(item.filename)
+            dst.writestr(item.filename, data)
+    return out.getvalue()

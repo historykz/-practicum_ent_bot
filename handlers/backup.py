@@ -94,6 +94,7 @@ async def cb_stats(call: CallbackQuery):
         log.exception("stats: %s", e)
         text = f"⚠️ Ошибка статистики: {e}"
     kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="👥 Пользователи: честный подсчёт", callback_data="cen:show")],
         [InlineKeyboardButton(text="🔴 Анализ сложности",
                               callback_data="adm:hardest")],
         [InlineKeyboardButton(text="🔄 Обновить", callback_data="adm:stats"),

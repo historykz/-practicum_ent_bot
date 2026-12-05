@@ -52,6 +52,18 @@ async def on_my_chat_member(event: ChatMemberUpdated, bot: Bot):
         await sub_gate.on_bot_status(bot, event)
     except Exception as e:
         log.warning("обязательная подписка (статус бота): %s", e)
+    if chat.type == "private":
+        # v109: человек заблокировал бота (kicked) или снова запустил (member) — Telegram сообщает сам
+        try:
+            from services import user_census as _uc
+            st = event.new_chat_member.status
+            if st == "kicked":
+                _uc.set_status(chat.id, _uc.BLOCKED)
+            elif st == "member":
+                _uc.set_status(chat.id, _uc.OK)
+        except Exception as e:
+            log.warning("статус бота у пользователя %s: %s", chat.id, e)
+        return
     if chat.type not in ("group", "supergroup"):
         return
     new_status = event.new_chat_member.status

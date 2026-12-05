@@ -560,10 +560,10 @@ def clear_all_queue():
         log.warning("clear_all_queue: %s", e)
 
 
-async def _finish_series_open_chat(bot: Bot, chat_id: int):
-    """Открыть чат и поздравить после последнего теста серии."""
+async def _finish_series_open_chat(bot: Bot, chat_id: int, locked: bool = True):
+    """Поздравить после последнего теста серии и вернуть чат как был до тестов."""
     try:
-        await _unlock_chat_congrats(bot, chat_id)
+        await _unlock_chat_congrats(bot, chat_id, locked)
     except Exception as e:
         log.warning("finish series open: %s", e)
 
@@ -621,86 +621,62 @@ async def announce_batch_reminder(bot: Bot, tests: list[dict],
 
 
 async def _lock_chat(bot: Bot, chat_id: int) -> bool:
-    """Закрыть чат — только админы пишут. True, если права сменились (даже если
-    уведомление потом не ушло: иначе чат остался бы закрытым навсегда)."""
-    try:
-        from aiogram.types import ChatPermissions
-        perms = ChatPermissions(
-            can_send_messages=False,
-            can_send_audios=False,
-            can_send_documents=False,
-            can_send_photos=False,
-            can_send_videos=False,
-            can_send_video_notes=False,
-            can_send_voice_notes=False,
-            can_send_polls=False,
-            can_send_other_messages=False,
-            can_add_web_page_previews=False,
-        )
-        await bot.set_chat_permissions(chat_id, permissions=perms)
-    except Exception as e:
-        log.warning("lock chat failed: %s", e)
+    """Закрыть чат на время тестов (v109, services/chat_lock). True — серия потом вызовет
+    _unlock_chat: он откроет чат, только если тот был открыт до тестов.
+    Меняется только отправка сообщений; «Добавление участников» и прочее не трогаем."""
+    from services import chat_lock
+    res = await chat_lock.close(bot, chat_id)
+    if not res.get("ok"):
+        log.warning("lock chat failed: %s", res.get("error"))
         return False
+    if res.get("was_closed"):
+        text = ("🔒 <b>Чат уже закрыт</b> — начинаем тест.\n\n"
+                "Писать могут только админы.")
+    else:
+        text = ("🔒 <b>Чат закрыт на время тестов</b>\n\n"
+                "Писать могут только админы.\n"
+                "После окончания серии тестов чат откроется автоматически.")
     try:
-        await bot.send_message(
-            chat_id,
-            "🔒 <b>Чат закрыт на время тестов</b>\n\n"
-            "Писать могут только админы.\n"
-            "После окончания серии тестов чат откроется автоматически.",
-            parse_mode="HTML")
+        await bot.send_message(chat_id, text, parse_mode="HTML")
     except Exception as e:
         log.warning("lock chat notice: %s", e)
     return True
 
 
 async def _unlock_chat(bot: Bot, chat_id: int) -> bool:
-    """Открыть чат обратно."""
-    try:
-        from aiogram.types import ChatPermissions
-        perms = ChatPermissions(
-            can_send_messages=True,
-            can_send_audios=True,
-            can_send_documents=True,
-            can_send_photos=True,
-            can_send_videos=True,
-            can_send_video_notes=True,
-            can_send_voice_notes=True,
-            can_send_polls=True,
-            can_send_other_messages=True,
-            can_add_web_page_previews=True,
-        )
-        await bot.set_chat_permissions(chat_id, permissions=perms)
-        await bot.send_message(
-            chat_id,
-            "🔓 <b>Чат открыт!</b>\n\n"
-            "Серия тестов окончена. Можно писать.\n"
-            "Спасибо всем участникам! 🎉",
-            parse_mode="HTML")
-        return True
-    except Exception as e:
-        log.warning("unlock chat failed: %s", e)
+    """После тестов: открыть чат, если до тестов он был открыт; закрытый до тестов — оставить закрытым."""
+    from services import chat_lock
+    res = await chat_lock.open_(bot, chat_id)
+    if not res.get("ok"):
+        log.warning("unlock chat failed: %s", res.get("error"))
         return False
-
-
-async def _unlock_chat_congrats(bot: Bot, chat_id: int) -> bool:
-    """Открыть чат после ВСЕЙ серии + большое поздравление."""
+    if res.get("kept_closed"):
+        text = ("🏁 <b>Серия тестов окончена.</b>\n\n"
+                "Чат остаётся закрытым, как был до тестов.\n"
+                "Спасибо всем участникам! 🎉")
+    else:
+        text = ("🔓 <b>Чат открыт!</b>\n\n"
+                "Серия тестов окончена. Можно писать.\n"
+                "Спасибо всем участникам! 🎉")
     try:
-        from aiogram.types import ChatPermissions
-        perms = ChatPermissions(
-            can_send_messages=True,
-            can_send_audios=True,
-            can_send_documents=True,
-            can_send_photos=True,
-            can_send_videos=True,
-            can_send_video_notes=True,
-            can_send_voice_notes=True,
-            can_send_polls=True,
-            can_send_other_messages=True,
-            can_add_web_page_previews=True,
-        )
-        await bot.set_chat_permissions(chat_id, permissions=perms)
+        await bot.send_message(chat_id, text, parse_mode="HTML")
     except Exception as e:
-        log.warning("unlock congrats perms: %s", e)
+        log.warning("unlock chat notice: %s", e)
+    return True
+
+
+async def _unlock_chat_congrats(bot: Bot, chat_id: int, locked: bool = True) -> bool:
+    """После ВСЕЙ серии: большое поздравление. locked — серия закрывала чат: тогда вернуть его
+    как было до тестов (закрытый до тестов остаётся закрытым). Не закрывала — права не трогаем."""
+    kept_closed = not locked
+    if locked:
+        from services import chat_lock
+        res = await chat_lock.open_(bot, chat_id)
+        if not res.get("ok"):
+            log.warning("unlock congrats perms: %s", res.get("error"))
+        kept_closed = bool(res.get("kept_closed"))
+    tail = ("🔒 Чат остаётся закрытым, как был до тестов.\n" if kept_closed and locked else
+            "" if kept_closed else "🔓 Чат снова открыт — общайтесь, обсуждайте вопросы.\n")
     try:
         await bot.send_message(
             chat_id,
@@ -708,7 +684,7 @@ async def _unlock_chat_congrats(bot: Bot, chat_id: int) -> bool:
             "Вы большие молодцы! 💪\n"
             "Каждый тест — это шаг к высокому баллу на ЕНТ.\n\n"
             "Надеюсь, вы получите <b>140/140</b>! 🏆\n\n"
-            "🔓 Чат снова открыт — общайтесь, обсуждайте вопросы.\n"
+            f"{tail}"
             "До новых тестов! 🚀",
             parse_mode="HTML")
         return True
@@ -1692,7 +1668,7 @@ async def _complete(bot: Bot, s: dict, now: datetime) -> None:
         return
     _event(s["id"], "SERIES_COMPLETED", status="completed", details=f"test_chat_id={s['test_chat_id']}", now=now)
     if s.get("start_announced_at"):
-        await _finish_series_open_chat(bot, int(s["test_chat_id"]))
+        await _finish_series_open_chat(bot, int(s["test_chat_id"]), bool(s.get("chat_locked")))
     _release_bot_announce(s["id"])
 
 

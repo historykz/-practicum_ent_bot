@@ -169,6 +169,15 @@ class UserContextMiddleware(BaseMiddleware):
             _aio.create_task(_aio.to_thread(_touch, tg_user.id))
         except Exception:
             pass
+        # v109: действие в личке с ботом — значит, бот запущен и не заблокирован (честный подсчёт)
+        try:
+            _chat = getattr(event, "chat", None) or getattr(getattr(event, "message", None), "chat", None)
+            if _chat is not None and getattr(_chat, "type", "") == "private" and user.get("id"):
+                import asyncio as _aio2
+                from services.user_census import mark_private_activity as _mpa
+                _aio2.create_task(_aio2.to_thread(_mpa, user))
+        except Exception:
+            pass
 
         # Привязка Telegram к аккаунту с сайта и обновление сменившегося
         # username. Аккаунт при этом не задваивается: ищем сначала по

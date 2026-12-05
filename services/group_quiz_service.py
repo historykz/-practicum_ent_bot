@@ -18,7 +18,8 @@ from datetime import datetime
 from typing import Optional
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram.exceptions import (TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError,
+                                TelegramRetryAfter, TelegramServerError)
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 import config
@@ -40,6 +41,38 @@ _lobby_timers: dict[int, asyncio.Task] = {}
 _countdown_tasks: dict[int, asyncio.Task] = {}
 # Карта poll_id -> group_quiz_id (для on_poll_answer)
 _poll_to_gq: dict[str, int] = {}
+# v109: карточку лобби правим не чаще раза в LOBBY_REFRESH_EVERY секунд. Раньше её правили
+# на КАЖДОЕ нажатие «Пройти тест»: 100+ нажатий за секунды — 100 правок одного сообщения,
+# Telegram отвечает «слишком часто, ждите N сек» на ВСЁ в этом чате, и отсчёт и вопросы не уходили.
+LOBBY_REFRESH_EVERY = 3.0
+_lobby_refresh_tasks: dict[int, asyncio.Task] = {}
+_lobby_last_refresh: dict[int, float] = {}
+# Сколько раз подряд не ушёл текущий вопрос (по сети / «ждите»): до SEND_RETRIES пробуем ещё
+SEND_RETRIES = 6
+_send_fails: dict[int, int] = {}
+TG_WAIT_CAP = 120          # секунд: дольше ждать по «ждите N сек» не будем
+
+
+async def _tg(fn, *args, **kwargs):
+    """Вызов Telegram с ожиданием: «слишком часто, ждите N сек» (429) — ждём и повторяем,
+    сбой сети или сервера Telegram — до 3 повторов. Ошибки самого запроса (400/403) — сразу наверх."""
+    waited, net_fails = 0.0, 0
+    while True:
+        try:
+            return await fn(*args, **kwargs)
+        except TelegramRetryAfter as e:
+            pause = float(getattr(e, "retry_after", 1) or 1) + 0.5
+            if waited + pause > TG_WAIT_CAP:
+                raise
+            logger.warning("Telegram просит подождать %.1f с (%s)", pause, getattr(fn, "__name__", "?"))
+            waited += pause
+            await asyncio.sleep(pause)
+        except (TelegramNetworkError, TelegramServerError, asyncio.TimeoutError) as e:
+            net_fails += 1
+            if net_fails > 3:
+                raise
+            logger.warning("Telegram: сбой связи (%s), повтор %s", e, net_fails)
+            await asyncio.sleep(1.5 * net_fails)
 
 
 def _mark_activity(chat_id, tg_id) -> None:
@@ -154,8 +187,8 @@ async def join_player(bot: Bot, group_quiz_id: int, user) -> tuple[bool, str]:
            VALUES (?,?,?,?)""",
         (group_quiz_id, user.id, user.username or "", full_name))
 
-    # Обновим карточку лобби
-    await _refresh_lobby_card(bot, group_quiz_id)
+    # Обновим карточку лобби — не чаще раза в LOBBY_REFRESH_EVERY секунд (см. выше)
+    _schedule_lobby_refresh(bot, group_quiz_id)
 
     # Проверяем достаточно ли игроков
     cnt = _count_players(group_quiz_id)
@@ -235,6 +268,38 @@ def _lobby_kb(gq_id: int, ready_count: int) -> InlineKeyboardMarkup:
     ]])
 
 
+def _schedule_lobby_refresh(bot: Bot, gq_id: int) -> None:
+    """Одна отложенная правка карточки на пачку нажатий: следующее нажатие в течение 3 сек
+    ничего не шлёт в Telegram, правка уже стоит в очереди и покажет всех сразу."""
+    task = _lobby_refresh_tasks.get(gq_id)
+    if task and not task.done():
+        return
+    delay = max(0.0, LOBBY_REFRESH_EVERY - (time.monotonic() - _lobby_last_refresh.get(gq_id, 0.0)))
+
+    async def _run():
+        try:
+            if delay:
+                await asyncio.sleep(delay)
+            _lobby_last_refresh[gq_id] = time.monotonic()
+            await _refresh_lobby_card(bot, gq_id)
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.warning("лобби #%s: правка карточки: %s", gq_id, e)
+        finally:
+            if _lobby_refresh_tasks.get(gq_id) is asyncio.current_task():
+                _lobby_refresh_tasks.pop(gq_id, None)
+
+    _lobby_refresh_tasks[gq_id] = asyncio.create_task(_run())
+
+
+def _stop_lobby_refresh(gq_id: int) -> None:
+    task = _lobby_refresh_tasks.pop(gq_id, None)
+    if task and not task.done() and task is not asyncio.current_task():
+        task.cancel()
+    _lobby_last_refresh.pop(gq_id, None)
+
+
 def _count_players(gq_id: int) -> int:
     row = db.fetchone(
         "SELECT COUNT(*) AS c FROM group_quiz_players WHERE group_quiz_id=?", (gq_id,))
@@ -290,6 +355,9 @@ async def _refresh_lobby_card(bot: Bot, gq_id: int) -> None:
             reply_markup=_lobby_kb(gq_id, cnt),
             parse_mode="HTML",
         )
+    except TelegramRetryAfter as e:
+        # Чат перегружен: пропускаем эту правку, отсчёт и вопросы важнее
+        logger.warning("лобби #%s: Telegram просит подождать %s с, правка пропущена", gq_id, e.retry_after)
     except Exception:
         pass
 
@@ -341,6 +409,8 @@ async def _cancel_quiz_timers(gq_id: int):
     # помечался завершённым. После /stop итоги были, потому что /stop работает
     # в другой задаче. Отсюда и «в одних тестах результаты есть, в других нет».
     me = asyncio.current_task()
+    _stop_lobby_refresh(gq_id)
+    _send_fails.pop(gq_id, None)
     for d in (_lobby_timers, _question_timers, _countdown_tasks):
         task = d.pop(gq_id, None)
         if task and not task.done() and task is not me:
@@ -431,14 +501,16 @@ async def _countdown_and_start(bot: Bot, gq_id: int):
             lobby_task.cancel()
 
         chat_id = gq['chat_id']
+        _stop_lobby_refresh(gq_id)            # правки лобби больше не нужны: идёт отсчёт
 
-        # Шлём countdown
+        # Шлём countdown (с ожиданием, если Telegram просит подождать)
         countdown_msgs = []
         for n in range(COUNTDOWN_SECONDS, 0, -1):
             try:
-                m = await bot.send_message(chat_id, f"⏳ <b>{n}...</b>", parse_mode="HTML")
+                m = await _tg(bot.send_message, chat_id, f"⏳ <b>{n}...</b>", parse_mode="HTML")
                 countdown_msgs.append(m.message_id)
-            except Exception:
+            except Exception as e:
+                logger.warning("тест #%s: отсчёт не ушёл: %s", gq_id, e)
                 break
             await asyncio.sleep(1)
 
@@ -455,12 +527,12 @@ async def _countdown_and_start(bot: Bot, gq_id: int):
 
         # Сообщение о старте
         try:
-            await bot.send_message(
-                chat_id,
-                f"🚀 <b>Тест начался!</b> Удачи всем участникам.",
-                parse_mode="HTML")
-        except Exception:
-            pass
+            await _tg(bot.send_message,
+                      chat_id,
+                      f"🚀 <b>Тест начался!</b> Удачи всем участникам.",
+                      parse_mode="HTML")
+        except Exception as e:
+            logger.warning("тест #%s: «Тест начался» не ушло: %s", gq_id, e)
 
         # Переводим в running, обнуляем индекс
         db.execute(
@@ -546,7 +618,7 @@ async def _send_question(bot: Bot, gq_id: int):
     _gphoto = question.get('photo_file_id') or question.get('image_file_id')
     if _gphoto:
         try:
-            await bot.send_photo(chat_id=gq['chat_id'], photo=_gphoto)
+            await _tg(bot.send_photo, chat_id=gq['chat_id'], photo=_gphoto)
         except Exception:
             pass
     else:
@@ -574,7 +646,8 @@ async def _send_question(bot: Bot, gq_id: int):
             logger.warning("group math render: %s", e)
 
     try:
-        msg = await bot.send_poll(
+        msg = await _tg(
+            bot.send_poll,
             chat_id=gq['chat_id'],
             question=poll_question,
             options=options,
@@ -584,14 +657,30 @@ async def _send_question(bot: Bot, gq_id: int):
             open_period=open_period,
             explanation=(question.get('explanation') or "")[:200] or None,
         )
-    except Exception as e:
-        logger.warning("Не удалось отправить poll: %s", e)
-        # Пропускаем вопрос
+    except TelegramBadRequest as e:
+        # Telegram не принял сам вопрос (формат) — этот вопрос пропускаем
+        logger.warning("Тест #%s: вопрос %s не принят Telegram: %s — пропуск", gq_id, idx + 1, e)
+        _send_fails.pop(gq_id, None)
         db.execute(
             "UPDATE group_quizzes SET current_question_index=current_question_index+1 WHERE id=?",
             (gq_id,))
         await _send_question(bot, gq_id)
         return
+    except Exception as e:
+        # Чат перегружен или сбой связи — тот же вопрос ещё раз через несколько секунд.
+        # Раньше вопрос пропускался сразу, следующий тоже не уходил — и тест «пролетал»
+        # без единого вопроса в чате.
+        n = _send_fails.get(gq_id, 0) + 1
+        _send_fails[gq_id] = n
+        if n > SEND_RETRIES:
+            logger.error("Тест #%s: вопрос %s так и не ушёл (%s) — останавливаю тест", gq_id, idx + 1, e)
+            _send_fails.pop(gq_id, None)
+            await _finalize(bot, gq_id, aborted=True)
+            return
+        logger.warning("Тест #%s: вопрос %s не ушёл (%s), повтор %s через %s с", gq_id, idx + 1, e, n, 5 * n)
+        _question_timers[gq_id] = asyncio.create_task(_resend_question(bot, gq_id, 5 * n))
+        return
+    _send_fails.pop(gq_id, None)
 
     poll_id = msg.poll.id
     _poll_to_gq[poll_id] = gq_id
@@ -602,11 +691,12 @@ async def _send_question(bot: Bot, gq_id: int):
               current_poll_message_id=?,
               current_poll_correct_index=?,
               current_poll_options=?,
-              current_question_started_at=?
+              current_question_started_at=?,
+              current_question_id=?
            WHERE id=?""",
         (poll_id, msg.message_id, correct_idx,
          json.dumps(options, ensure_ascii=False),
-         now_iso(), gq_id))
+         now_iso(), qid, gq_id))
 
     # Запускаем таймер на следующий вопрос
     existing = _question_timers.pop(gq_id, None)
@@ -614,6 +704,18 @@ async def _send_question(bot: Bot, gq_id: int):
         existing.cancel()
     _question_timers[gq_id] = asyncio.create_task(
         _question_timeout(bot, gq_id, open_period + 1))
+
+
+async def _resend_question(bot: Bot, gq_id: int, sleep_seconds: int):
+    """Повтор текущего вопроса после сбоя отправки (номер вопроса не меняется)."""
+    try:
+        await asyncio.sleep(sleep_seconds)
+        await _send_question(bot, gq_id)
+    except asyncio.CancelledError:
+        pass
+    finally:
+        if _question_timers.get(gq_id) is asyncio.current_task():
+            _question_timers.pop(gq_id, None)
 
 
 async def _question_timeout(bot: Bot, gq_id: int, sleep_seconds: int):
@@ -692,6 +794,16 @@ async def on_poll_answer(bot: Bot, poll_id: str, option_ids: list[int],
             answer_time = int((datetime.utcnow() - started).total_seconds())
         except Exception:
             pass
+
+    # v109: ответ на этот вопрос — для экспорта результатов по темам
+    qid = gq.get('current_question_id') if hasattr(gq, 'get') else None
+    if qid:
+        try:
+            db.execute("INSERT OR IGNORE INTO group_quiz_poll_answers (group_quiz_id, tg_id, question_id, "
+                       "option_index, is_correct) VALUES (?,?,?,?,?)",
+                       (gq_id, user.id, int(qid), int(chosen), 1 if chosen == correct_idx else 0))
+        except Exception as e:
+            logger.warning("ответ по вопросу #%s: %s", gq_id, e)
 
     if chosen == correct_idx:
         db.execute(
@@ -787,8 +899,8 @@ async def _send_leaderboard(bot: Bot, gq_id: int, chat_id, text: str, kb) -> boo
     import re as _re
     for attempt in range(3):
         try:
-            await bot.send_message(chat_id, text, reply_markup=kb, parse_mode="HTML",
-                                   disable_web_page_preview=True)
+            await _tg(bot.send_message, chat_id, text, reply_markup=kb, parse_mode="HTML",
+                      disable_web_page_preview=True)
             logger.info("Групповой тест #%s: итоги отправлены в %s", gq_id, chat_id)
             return True
         except TelegramBadRequest as e:
