@@ -80,14 +80,7 @@ def build(headers: list, rows: list, sheet: str = "Лист1") -> bytes:
     return buf.getvalue()
 
 
-def build_grouped(fixed: list, groups: list, sub: list, rows: list, sheet: str = "Лист1",
-                  tail: list = ()) -> bytes:
-    """Таблица с шапкой в две строки (v109, экспорт результатов):
-         fixed  — колонки слева на обе строки шапки (например «№», «Ученик»);
-         groups — заголовки групп, каждая над len(sub) колонками (например темы);
-         sub    — подписи колонок внутри группы (например «баллы», «%»);
-         tail   — колонки справа на обе строки шапки (например «Итого баллы»).
-    Ячейки группы объединены, две строки шапки и левые колонки закреплены."""
+def _grouped_sheet_xml(fixed: list, groups: list, sub: list, rows: list, tail: list = ()) -> str:
     n_fixed, n_sub = len(fixed), len(sub)
     width = n_fixed + len(groups) * n_sub + len(tail)
     top = list(fixed) + [g for g in groups for _ in range(n_sub)] + list(tail)
@@ -115,16 +108,71 @@ def build_grouped(fixed: list, groups: list, sub: list, rows: list, sheet: str =
     merges += [f'{_col(n_fixed + len(groups) * n_sub + i)}1:{_col(n_fixed + len(groups) * n_sub + i)}2' for i in range(len(tail))]
     merge_xml = (f'<mergeCells count="{len(merges)}">' + "".join(f'<mergeCell ref="{m}"/>' for m in merges) + '</mergeCells>') if merges else ""
     split = f'xSplit="{n_fixed}" ' if n_fixed else ""
-    sheet_xml = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-                 '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-                 f'<sheetViews><sheetView workbookViewId="0"><pane {split}ySplit="2" topLeftCell="{_col(n_fixed)}3" '
-                 'activePane="bottomRight" state="frozen"/></sheetView></sheetViews>'
-                 f'<cols>{cols}</cols><sheetData>{"".join(body)}</sheetData>{merge_xml}</worksheet>')
-    # Оболочку (стили, книга) берём у обычного build: подменяем только лист
-    base = build(["x"], [], sheet)
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            f'<sheetViews><sheetView workbookViewId="0"><pane {split}ySplit="2" topLeftCell="{_col(n_fixed)}3" '
+            'activePane="bottomRight" state="frozen"/></sheetView></sheetViews>'
+            f'<cols>{cols}</cols><sheetData>{"".join(body)}</sheetData>{merge_xml}</worksheet>')
+
+
+def _package(names: list, sheet_xmls: list) -> bytes:
+    """Книга из нескольких листов; стили — как у build()."""
+    base = build(["x"], [], names[0])
+    with zipfile.ZipFile(io.BytesIO(base)) as src:
+        styles = src.read("xl/styles.xml")
+        rels_root = src.read("_rels/.rels")
+    n = len(sheet_xmls)
+    ct = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+          '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+          '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+          '<Default Extension="xml" ContentType="application/xml"/>'
+          '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+          + "".join(f'<Override PartName="/xl/worksheets/sheet{i + 1}.xml" '
+                    'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' for i in range(n))
+          + '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+          '</Types>')
+    used, sheets = set(), []
+    for i, nm in enumerate(names):
+        nm = re.sub(r"[\\/?*\[\]:]", " ", str(nm))[:31] or f"Лист{i + 1}"
+        while nm in used:
+            nm = (nm[:28] + f" {i + 1}")[:31]
+        used.add(nm)
+        sheets.append(f'<sheet name="{escape(nm)}" sheetId="{i + 1}" r:id="rId{i + 1}"/>')
+    wb = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+          '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+          'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+          f'<sheets>{"".join(sheets)}</sheets></workbook>')
+    wb_rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+               '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+               + "".join(f'<Relationship Id="rId{i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+                         f'relationships/worksheet" Target="worksheets/sheet{i + 1}.xml"/>' for i in range(n))
+               + f'<Relationship Id="rId{n + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+                 'relationships/styles" Target="styles.xml"/></Relationships>')
     out = io.BytesIO()
-    with zipfile.ZipFile(io.BytesIO(base)) as src, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
-        for item in src.infolist():
-            data = sheet_xml if item.filename == "xl/worksheets/sheet1.xml" else src.read(item.filename)
-            dst.writestr(item.filename, data)
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", ct)
+        z.writestr("_rels/.rels", rels_root)
+        z.writestr("xl/workbook.xml", wb)
+        z.writestr("xl/_rels/workbook.xml.rels", wb_rels)
+        z.writestr("xl/styles.xml", styles)
+        for i, x in enumerate(sheet_xmls):
+            z.writestr(f"xl/worksheets/sheet{i + 1}.xml", x)
     return out.getvalue()
+
+
+def build_grouped(fixed: list, groups: list, sub: list, rows: list, sheet: str = "Лист1",
+                  tail: list = ()) -> bytes:
+    """Таблица с шапкой в две строки (v109, экспорт результатов):
+         fixed  — колонки слева на обе строки шапки (например «№», «Ученик»);
+         groups — заголовки групп, каждая над len(sub) колонками (например темы);
+         sub    — подписи колонок внутри группы (например «баллы», «%»);
+         tail   — колонки справа на обе строки шапки (например «Итого баллы»).
+    Ячейки группы объединены, две строки шапки и левые колонки закреплены."""
+    return _package([sheet], [_grouped_sheet_xml(fixed, groups, sub, rows, tail)])
+
+
+def build_grouped_book(sheets: list) -> bytes:
+    """Несколько таких листов в одном файле (v110): [{"name", "fixed", "groups", "sub", "rows", "tail"}, …]."""
+    return _package([sh["name"] for sh in sheets],
+                    [_grouped_sheet_xml(sh["fixed"], sh["groups"], sh["sub"], sh["rows"], sh.get("tail", ()))
+                     for sh in sheets])

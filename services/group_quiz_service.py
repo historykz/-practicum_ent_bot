@@ -41,6 +41,14 @@ _lobby_timers: dict[int, asyncio.Task] = {}
 _countdown_tasks: dict[int, asyncio.Task] = {}
 # Карта poll_id -> group_quiz_id (для on_poll_answer)
 _poll_to_gq: dict[str, int] = {}
+# v110: что за вопрос в этом опросе — {"gq", "qid", "correct", "sent_at"}. Держим ВСЕ опросы
+# теста до конца (и 10 минут после), а копию — в базе (services/poll_routes). Раньше бот
+# забывал опрос через секунду после его закрытия: ответ, нажатый вовремя, но доставленный
+# Telegram с опозданием (при 100+ участниках это обычное дело), молча отбрасывался.
+# И ответ сверялся с «текущим» вопросом теста, а не с вопросом своего опроса.
+_poll_info: dict[str, dict] = {}
+FINAL_GRACE_SECONDS = 3     # после закрытия последнего вопроса ждём опоздавшие ответы, потом итоги
+KEEP_POLLS_AFTER_END = 600  # секунд: столько после итогов ещё принимаем опоздавшие ответы из памяти
 # v109: карточку лобби правим не чаще раза в LOBBY_REFRESH_EVERY секунд. Раньше её правили
 # на КАЖДОЕ нажатие «Пройти тест»: 100+ нажатий за секунды — 100 правок одного сообщения,
 # Telegram отвечает «слишком часто, ждите N сек» на ВСЁ в этом чате, и отсчёт и вопросы не уходили.
@@ -567,6 +575,8 @@ async def _send_question(bot: Bot, gq_id: int):
     idx = gq['current_question_index']
 
     if idx >= len(qids):
+        # Последний опрос только что закрылся: даём Telegram донести опоздавшие ответы
+        await asyncio.sleep(FINAL_GRACE_SECONDS)
         await _finalize(bot, gq_id, aborted=False)
         return
 
@@ -684,6 +694,9 @@ async def _send_question(bot: Bot, gq_id: int):
 
     poll_id = msg.poll.id
     _poll_to_gq[poll_id] = gq_id
+    _poll_info[poll_id] = {"gq": gq_id, "qid": qid, "correct": correct_idx, "sent_at": now_iso()}
+    from services import poll_routes as _pr
+    _pr.save(poll_id, "group", _poll_info[poll_id])
 
     db.execute(
         """UPDATE group_quizzes SET
@@ -725,9 +738,8 @@ async def _question_timeout(bot: Bot, gq_id: int, sleep_seconds: int):
         gq = db.fetchone("SELECT * FROM group_quizzes WHERE id=?", (gq_id,))
         if not gq or gq['status'] != 'running':
             return
-        # Чистим маппинг старого poll
-        if gq['current_poll_id']:
-            _poll_to_gq.pop(gq['current_poll_id'], None)
+        # Старый опрос НЕ забываем (v110): ответ на него мог быть нажат вовремя,
+        # а дойти от Telegram позже — его тоже надо засчитать
         # Следующий
         db.execute(
             "UPDATE group_quizzes SET current_question_index=current_question_index+1 WHERE id=?",
@@ -742,22 +754,56 @@ async def _question_timeout(bot: Bot, gq_id: int, sleep_seconds: int):
             _question_timers.pop(gq_id, None)
 
 
+def _forget_polls(gq_id: int) -> None:
+    for pid, g in list(_poll_to_gq.items()):
+        if g == gq_id:
+            _poll_to_gq.pop(pid, None)
+    for pid, info in list(_poll_info.items()):
+        if info.get("gq") == gq_id:
+            _poll_info.pop(pid, None)
+
+
+def _forget_polls_later(gq_id: int) -> None:
+    try:
+        asyncio.get_running_loop().call_later(KEEP_POLLS_AFTER_END, _forget_polls, gq_id)
+    except RuntimeError:
+        _forget_polls(gq_id)
+
+
+def _poll_route(poll_id: str) -> Optional[dict]:
+    """Опрос теста в чате: из памяти, а после перезапуска бота — из базы."""
+    info = _poll_info.get(poll_id)
+    if info is not None:
+        return info
+    from services import poll_routes as _pr
+    info = _pr.get(poll_id, "group")
+    if info:
+        _poll_info[poll_id] = info
+    return info
+
+
 async def on_poll_answer(bot: Bot, poll_id: str, option_ids: list[int],
-                          user) -> None:
+                          user) -> bool:
     """
-    Обработка poll_answer для групповых квизов.
+    Обработка poll_answer для групповых квизов. True — это опрос теста в чате
+    (дальше его искать не надо), False — не наш.
     Игрок засчитывается АВТОМАТИЧЕСКИ при первом ответе,
     даже если не нажимал «Пройти тест».
+    v110: ответ сверяется с вопросом СВОЕГО опроса и принимается, даже если Telegram
+    доставил его после того, как бот перешёл к следующему вопросу или подвёл итоги
+    (проголосовать в закрытом опросе Telegram не даёт — значит, ответ был вовремя).
+    Один человек — один ответ на вопрос.
     """
-    gq_id = _poll_to_gq.get(poll_id)
-    if not gq_id:
-        return  # это не групповой
+    info = _poll_route(poll_id)
+    if not info:
+        return False
+    gq_id = int(info.get("gq") or 0)
     gq = db.fetchone("SELECT * FROM group_quizzes WHERE id=?", (gq_id,))
-    if not gq or gq['status'] != 'running':
-        return
+    if not gq or gq['status'] == 'lobby':
+        return True
     if not option_ids:
         # Сняли голос — игнор
-        return
+        return True
     _mark_activity(gq['chat_id'], user.id)
 
     # Игрок зарегистрирован? Если нет — регистрируем на лету
@@ -781,31 +827,38 @@ async def on_poll_answer(bot: Bot, poll_id: str, option_ids: list[int],
             "SELECT * FROM group_quiz_players WHERE group_quiz_id=? AND tg_id=?",
             (gq_id, user.id))
         if not player:
-            return
+            return True
 
     chosen = option_ids[0]
-    correct_idx = gq['current_poll_correct_index']
+    correct_idx = info.get("correct")
+    if correct_idx is None:
+        correct_idx = gq['current_poll_correct_index']
+    is_ok = chosen == correct_idx
 
-    # Время ответа
+    # Время ответа — от отправки СВОЕГО вопроса
     answer_time = 0
-    if gq['current_question_started_at']:
+    started_raw = info.get("sent_at") or gq['current_question_started_at']
+    if started_raw:
         try:
-            started = datetime.fromisoformat(gq['current_question_started_at'])
-            answer_time = int((datetime.utcnow() - started).total_seconds())
+            started = datetime.fromisoformat(started_raw)
+            answer_time = max(0, int((datetime.utcnow() - started).total_seconds()))
         except Exception:
             pass
 
-    # v109: ответ на этот вопрос — для экспорта результатов по темам
-    qid = gq.get('current_question_id') if hasattr(gq, 'get') else None
+    # Ответ на этот вопрос (для экспорта по темам). Повтор того же вопроса
+    # (после «пауза → продолжить» он уходит новым опросом) второй балл не даёт.
+    qid = info.get("qid") or gq.get('current_question_id')
     if qid:
         try:
-            db.execute("INSERT OR IGNORE INTO group_quiz_poll_answers (group_quiz_id, tg_id, question_id, "
-                       "option_index, is_correct) VALUES (?,?,?,?,?)",
-                       (gq_id, user.id, int(qid), int(chosen), 1 if chosen == correct_idx else 0))
+            cur = db.execute("INSERT OR IGNORE INTO group_quiz_poll_answers (group_quiz_id, tg_id, question_id, "
+                             "option_index, is_correct) VALUES (?,?,?,?,?)",
+                             (gq_id, user.id, int(qid), int(chosen), 1 if is_ok else 0))
+            if getattr(cur, "rowcount", 1) == 0:
+                return True
         except Exception as e:
             logger.warning("ответ по вопросу #%s: %s", gq_id, e)
 
-    if chosen == correct_idx:
+    if is_ok:
         db.execute(
             "UPDATE group_quiz_players SET correct_answers=correct_answers+1, "
             "total_time_seconds=total_time_seconds+? WHERE id=?",
@@ -815,6 +868,27 @@ async def on_poll_answer(bot: Bot, poll_id: str, option_ids: list[int],
             "UPDATE group_quiz_players SET wrong_answers=wrong_answers+1, "
             "total_time_seconds=total_time_seconds+? WHERE id=?",
             (answer_time, player['id']))
+    if gq['status'] == 'finished':
+        # Итоги уже подведены, а ответ дошёл позже — поправим статистику теста (рейтинг)
+        try:
+            _restat_late(dict(gq), user.id)
+        except Exception as e:
+            logger.warning("опоздавший ответ #%s: статистика: %s", gq_id, e)
+    return True
+
+
+def _restat_late(gq: dict, tg_id: int) -> None:
+    p = db.fetchone("SELECT * FROM group_quiz_players WHERE group_quiz_id=? AND tg_id=?", (gq['id'], tg_id))
+    if not p:
+        return
+    qcount = db.fetchone("SELECT COUNT(*) AS c FROM questions WHERE test_id=?", (gq['test_id'],))['c']
+    row = db.fetchone("SELECT id FROM test_statistics WHERE group_quiz_id=? AND tg_id=?", (gq['id'], tg_id))
+    if row:
+        pct = round(p['correct_answers'] * 100 / qcount, 1) if qcount else 0
+        db.execute("UPDATE test_statistics SET score=?, correct_answers=?, wrong_answers=?, percentage=? WHERE id=?",
+                   (p['correct_answers'], p['correct_answers'], p['wrong_answers'], pct, row['id']))
+    else:
+        _save_to_statistics(gq, [dict(p)], qcount, source_type='group')
 
 
 async def _finalize(bot: Bot, gq_id: int, aborted: bool = False):
@@ -823,10 +897,9 @@ async def _finalize(bot: Bot, gq_id: int, aborted: bool = False):
     if not gq or gq['status'] == 'finished':
         return
 
-    # Чистим таймеры
+    # Чистим таймеры. Опросы теста помним ещё KEEP_POLLS_AFTER_END секунд — для опоздавших ответов
     await _cancel_quiz_timers(gq_id)
-    if gq['current_poll_id']:
-        _poll_to_gq.pop(gq['current_poll_id'], None)
+    _forget_polls_later(gq_id)
 
     db.execute(
         "UPDATE group_quizzes SET status='finished', finished_at=? WHERE id=?",
@@ -863,6 +936,8 @@ async def _finalize(bot: Bot, gq_id: int, aborted: bool = False):
     text = _build_leaderboard_text(title, qids_count, players, aborted=aborted)
     kb = _final_kb(test['id'] if test else None)
     await _send_leaderboard(bot, gq_id, gq['chat_id'], text, kb)
+    # v110: следом — Excel со всеми участниками (если включено у раздела теста)
+    await _send_results_file(bot, gq_id, gq['chat_id'], dict(test) if test else None)
 
     # Реклама после итогов (в тот же чат, один раз на тест; см. announce_service)
     if not aborted:
@@ -892,6 +967,27 @@ async def _finalize(bot: Bot, gq_id: int, aborted: bool = False):
                                                        gq_id=gq_id, cancelled=aborted)
     except Exception as e:
         logger.warning("autopub hook: %s", e)
+
+
+async def _send_results_file(bot: Bot, gq_id: int, chat_id, test: Optional[dict]) -> bool:
+    """После ТОП-20 — файл Excel со ВСЕМИ участниками: ученик, баллы, время, во сколько, где, итог %.
+    Включается у раздела теста («📂 Разделы» → раздел → «📎 Excel после теста в чате»), по умолчанию выкл."""
+    try:
+        from services import results_export as _rx
+        if not await asyncio.to_thread(_rx.chat_file_enabled, test):
+            return False
+        res = await asyncio.to_thread(_rx.chat_quiz_xlsx, gq_id)
+        if not res:
+            return False
+        blob, name, n = res
+        from aiogram.types import BufferedInputFile
+        await _tg(bot.send_document, chat_id, BufferedInputFile(blob, filename=name),
+                  caption=f"📎 Результаты всех участников: {n}.\nБаллы, время в секундах, во сколько ответил последний "
+                          f"вопрос и итог в %.")
+        return True
+    except Exception as e:
+        logger.warning("Групповой тест #%s: файл с итогами не отправлен: %s", gq_id, e)
+        return False
 
 
 async def _send_leaderboard(bot: Bot, gq_id: int, chat_id, text: str, kb) -> bool:
@@ -1197,7 +1293,7 @@ async def resume_quiz(bot: Bot, chat_id: int, requester_tg_id: int = 0) -> tuple
     if requester_tg_id and not await _can_control(bot, chat_id, gq, requester_tg_id):
         return False, "no_rights"
     db.execute("UPDATE group_quizzes SET status='running' WHERE id=?", (gq['id'],))
-    if gq.get('current_poll_id'):
-        _poll_to_gq.pop(gq['current_poll_id'], None)
+    # Тот же вопрос уйдёт новым опросом. Кто уже ответил на него до паузы, второй раз
+    # балл не получит: ответ на вопрос засчитывается один раз (group_quiz_poll_answers)
     await _send_question(bot, gq['id'])
     return True, "ok"

@@ -120,6 +120,9 @@ async def cb_cat_open(call: CallbackQuery, state: FSMContext = None):
             f"👥 Выбрали профильным: <b>{st['chosen']}</b>")
     if private:
         text += f"\n🔑 Выдан доступ: <b>{st['access']}</b>"
+    xls_on = bool(c.get('chat_results_xlsx'))
+    text += ("\n📎 После теста в чате: ТОП-20 и <b>Excel со всеми участниками</b>" if xls_on
+             else "\n📎 После теста в чате: только ТОП-20 (Excel не присылается)")
 
     kb = InlineKeyboardBuilder()
     if private:
@@ -131,6 +134,8 @@ async def cb_cat_open(call: CallbackQuery, state: FSMContext = None):
     kb.button(text=f"👥 Кто выбрал ({st['chosen']})", callback_data=f"cat:users:{cat_id}:0")
     kb.button(text=f"📝 Тесты раздела ({st['tests']})", callback_data=f"cat:tests:{cat_id}:0")
     kb.button(text="📊 Результаты раздела в Excel", callback_data=f"rexp:c:{cat_id}")
+    kb.button(text=("📎 Excel после теста в чате: ✅ вкл" if xls_on else "📎 Excel после теста в чате: выкл"),
+              callback_data=f"cat:xls:{cat_id}:{0 if xls_on else 1}")
     if is_req:
         kb.button(text="🎓 Сделать профильным", callback_data=f"cat:req:{cat_id}:0")
     else:
@@ -140,13 +145,32 @@ async def cb_cat_open(call: CallbackQuery, state: FSMContext = None):
     kb.button(text="⬇️ Ниже", callback_data=f"cat:move:{cat_id}:down")
     kb.button(text="🗑 Удалить раздел", callback_data=f"cat:del:{cat_id}")
     kb.button(text="↩️ К разделам", callback_data="adm:categories")
-    kb.adjust(1, 1, 1, 1, 1, 1, 2, 1, 1)
+    # по одной кнопке в ряд, «⬆️ Выше» и «⬇️ Ниже» — рядом (сколько кнопок до них, зависит от приватности)
+    kb.adjust(*([1] * (len(list(kb.buttons)) - 4) + [2, 1, 1]))
     try:
         await call.message.edit_text(text, reply_markup=kb.as_markup(),
                                        parse_mode="HTML")
     except Exception:
         pass
     await call.answer()
+
+
+@router.callback_query(F.data.startswith("cat:xls:"), IsAdmin())
+async def cb_cat_chat_xlsx(call: CallbackQuery):
+    """v110: после теста в чате (после ТОП-20) присылать Excel со всеми участниками — вкл/выкл у раздела."""
+    try:
+        _, _, cat_id, val = call.data.split(":")
+        cat_id, val = int(cat_id), 1 if int(val) else 0
+    except (ValueError, IndexError):
+        await call.answer()
+        return
+    db.execute("UPDATE test_categories SET chat_results_xlsx=? WHERE id=?", (val, cat_id))
+    await call.answer("✅ Теперь после ТОП-20 в чат придёт Excel со всеми участниками" if val
+                      else "Excel после теста в чате выключен: будет только ТОП-20", show_alert=True)
+    fake = type('F', (), {'data': f"cat:open:{cat_id}", 'message': call.message,
+                          'from_user': call.from_user, 'bot': call.bot,
+                          'answer': call.answer})()
+    await cb_cat_open(fake)
 
 
 @router.callback_query(F.data.startswith("cat:req:"), IsAdmin())

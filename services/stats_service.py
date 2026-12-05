@@ -122,6 +122,11 @@ async def stale_attempts_loop() -> None:
                 log.info("почищено брошенных попыток: %s", n)
         except Exception as e:
             log.warning("уборка брошенных попыток: %s", e)
+        try:                                   # v110: старые записи «опрос → тест» (services/poll_routes)
+            from services import poll_routes as _pr
+            await asyncio.to_thread(_pr.cleanup)
+        except Exception as e:
+            log.warning("уборка poll_routes: %s", e)
         await asyncio.sleep(5 * 60)
 
 

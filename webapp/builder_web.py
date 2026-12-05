@@ -317,7 +317,7 @@ async def test_preview(request: web.Request) -> web.Response:
 
 
 async def test_results_xlsx(request: web.Request) -> web.Response:
-    """v109: результаты теста в Excel — темы вопросов (баллы и %), первое прохождение ученика."""
+    """v109: результаты теста в Excel — темы вопросов (баллы и %); v110: листы «Первая попытка» и «Лучшая попытка»."""
     await _admin(request)
     from services import results_export as _rx
     res = await asyncio.to_thread(_rx.test_xlsx, int(request.match_info["test_id"]))
