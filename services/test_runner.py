@@ -560,6 +560,9 @@ async def send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> None
         "msg_id": poll_msg.message_id,
         "sent_at": time.time(),
     }
+    # v110: та же запись в базе — после перезапуска бота ответ на этот вопрос не пропадёт
+    from services import poll_routes as _pr
+    _pr.save(poll_msg.poll.id, "private", _poll_map[poll_msg.poll.id])
     _active_messages[attempt_id] = (chat_id, poll_msg.message_id)
     if protected:
         # Защищённые тесты: все сообщения вопроса удалим после завершения
@@ -752,7 +755,15 @@ async def process_poll_answer(bot: Bot, poll_id: str, option_ids: list[int],
     """
     info = _poll_map.get(poll_id)
     if not info:
-        return
+        # v110: бот перезапускался (деплой, сбой) — память пуста, но вопрос открыт и
+        # ученик отвечает. Раньше такой ответ молча пропадал, тест «зависал» и не
+        # попадал в результаты. Берём запись из базы; дальше process_answer сам
+        # проверит, что попытка жива и это её текущий вопрос.
+        from services import poll_routes as _pr
+        info = _pr.get(poll_id, "private")
+        if not info:
+            return
+        _poll_map[poll_id] = info
     if not option_ids:
         return
     order = info["option_order"]
@@ -805,6 +816,71 @@ async def process_poll_answer(bot: Bot, poll_id: str, option_ids: list[int],
         # 'already' / 'old': ответ уже учтён или вопрос сменился — повторное
         # событие Telegram второй раз не считаем и дальше не двигаем
         _poll_map.pop(poll_id, None)
+
+
+RESUME_WINDOW_MINUTES = 20    # тест в личке, остановленный перезапуском не раньше этого, продолжаем сами
+RESUME_DELAY_SECONDS = 15     # сначала дать дойти ответам, нажатым, пока бот перезапускался
+
+
+async def resume_after_restart(bot: Bot) -> int:
+    """v110: после перезапуска бота (деплой, сбой) продолжить тесты в личке с того же вопроса.
+
+    Таймер вопроса живёт в памяти: после перезапуска его нет. Если вопрос успел закрыться,
+    ученик не может ответить, а новый вопрос бот не шлёт — тест стоял, пока человек не
+    начнёт заново, и в результаты не попадал. Теперь бот сам присылает текущий вопрос ещё раз.
+    Какие попытки шли в личке, видно по записям опросов (services/poll_routes) — тесты сайта
+    сюда не попадают. Возвращает, сколько тестов продолжено."""
+    await asyncio.sleep(RESUME_DELAY_SECONDS)
+    from datetime import datetime as _dt, timedelta as _td
+    since = (_dt.utcnow() - _td(minutes=RESUME_WINDOW_MINUTES)).isoformat(timespec="seconds")
+    latest: dict[int, dict] = {}
+    for r in db.fetchall("SELECT data FROM poll_routes WHERE kind='private' AND created_at >= ?", (since,)):
+        try:
+            info = json.loads(r["data"])
+            aid = int(info["attempt_id"])
+        except (ValueError, TypeError, KeyError):
+            continue
+        if aid not in latest or float(info.get("sent_at") or 0) > float(latest[aid].get("sent_at") or 0):
+            latest[aid] = info
+    n = 0
+    for aid, info in latest.items():
+        t_ = _timers.get(aid)
+        if t_ is not None and not t_.done():
+            continue                                   # тест уже идёт в этом процессе (ответ дошёл и двинул его)
+        attempt = get_attempt(aid)
+        if not attempt or attempt["status"] != "in_progress" or (attempt.get("via") or "") == "link":
+            continue
+        try:
+            qids = json.loads(attempt["question_order"] or "[]")
+        except (ValueError, TypeError):
+            continue
+        idx = attempt["current_question_index"]
+        if idx >= len(qids):
+            continue
+        chat_id = info.get("chat_id")
+        if not chat_id:
+            continue
+        if qids[idx] == info.get("question_id"):
+            try:
+                await bot.stop_poll(chat_id, info.get("msg_id"))   # старый опрос этого вопроса закрываем
+            except Exception:
+                pass
+        lang = attempt.get("language") or "ru"
+        text = ("🔄 Бот қайта іске қосылды. Тестті сол сұрақтан жалғастырамыз." if lang == "kz"
+                else "🔄 Бот перезапускался. Продолжаем тест с того же вопроса.")
+        try:
+            await bot.send_message(chat_id=chat_id, text=text, protect_content=PROTECT_CONTENT)
+        except Exception:
+            pass
+        try:
+            await send_current_question(bot, aid, chat_id)
+            n += 1
+        except Exception as e:
+            logger.warning("продолжение теста %s после перезапуска: %s", aid, e)
+        await asyncio.sleep(0.05)
+    if n:
+        logger.warning("После перезапуска продолжено тестов в личке: %s", n)
+    return n
 
 
 async def pause_attempt(bot: Bot, attempt_id: int, chat_id: int) -> None:

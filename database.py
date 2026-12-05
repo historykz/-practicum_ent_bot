@@ -3563,6 +3563,24 @@ def init_db() -> None:
             except Exception:
                 pass
 
+        # --- v110: к какому тесту и вопросу относится опрос Telegram (services/poll_routes.py).
+        # Раньше это знала только память процесса: после перезапуска ответ в личке пропадал,
+        # а в чате ответ, доставленный Telegram с опозданием, отбрасывался.
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS poll_routes (
+                poll_id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                data TEXT NOT NULL,
+                created_at TEXT
+            )
+        """)
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_poll_routes_created ON poll_routes(created_at)")
+        # v110: после теста в чате (после ТОП-20) прислать Excel со всеми участниками — включается у раздела
+        try:
+            cur.execute("ALTER TABLE test_categories ADD COLUMN chat_results_xlsx INTEGER DEFAULT 0")
+        except Exception:
+            pass
+
         # «Копия изменена» — триггеры: ловят любую правку (сайт, бот, импорт)
         # без правок в каждом обработчике. Создаются последними, после всех ALTER.
         try:

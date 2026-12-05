@@ -536,10 +536,11 @@ async def on_poll_answer(poll_answer: PollAnswer):
                 return
         except Exception:
             pass
-        # Групповой
+        # Групповой (True — это опрос теста в чате, дальше не ищем)
         from services import group_quiz_service
-        await group_quiz_service.on_poll_answer(
-            bot, poll_answer.poll_id, poll_answer.option_ids, poll_answer.user)
+        if await group_quiz_service.on_poll_answer(
+                bot, poll_answer.poll_id, poll_answer.option_ids, poll_answer.user):
+            return
         # Личный — функция сама проверит маппинг
         await test_runner.process_poll_answer(
             bot, poll_answer.poll_id, poll_answer.option_ids, poll_answer.user.id)

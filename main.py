@@ -343,6 +343,10 @@ async def main() -> None:
     from services import stats_service as _sts
     asyncio.create_task(_sts.stale_attempts_loop())
 
+    # v110: тесты в личке, оборванные перезапуском, продолжаем с того же вопроса
+    from services import test_runner as _trn
+    asyncio.create_task(_trn.resume_after_restart(bot))
+
     # Сайт (лендинг + личный кабинет) — работает в этом же процессе на порту PORT
     from webapp import server as _web
     from services import diag as _diag
