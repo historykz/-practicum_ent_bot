@@ -493,6 +493,11 @@ def _stats_sync() -> dict:
     except Exception as e:
         log.exception("stats: %s", e)
         text = "Статистика сейчас недоступна."
+    try:                    # v109: честный подсчёт пользователей (проверка всех — в боте, «📊 Статистика»)
+        from services import user_census
+        text = user_census.report_text() + "\n\n" + text
+    except Exception as e:
+        log.warning("census: %s", e)
     return {"text": re.sub(r"</?(b|i|u|code|pre|a)\b[^>]*>", "", text)}
 
 

@@ -243,11 +243,11 @@ def new_users(period_days: int) -> int:
     # пробуем created_at, иначе onboarded_at
     try:
         return _count(
-            "SELECT COUNT(*) AS c FROM users WHERE created_at >= ?", (since,))
+            "SELECT COUNT(*) AS c FROM users WHERE tg_id > 0 AND created_at >= ?", (since,))
     except Exception:
         try:
             return _count(
-                "SELECT COUNT(*) AS c FROM users WHERE onboarded_at >= ?", (since,))
+                "SELECT COUNT(*) AS c FROM users WHERE tg_id > 0 AND onboarded_at >= ?", (since,))
         except Exception:
             return 0
 
@@ -273,17 +273,17 @@ def total_users() -> int:
 
 
 def users_by_language() -> dict:
-    """Сколько юзеров на каждом языке."""
-    ru = _count("SELECT COUNT(*) AS c FROM users WHERE language='ru'")
-    kz = _count("SELECT COUNT(*) AS c FROM users WHERE language='kz'")
+    """Сколько людей из Telegram на каждом языке (v109: без аккаунтов только сайта — цифры сходятся с подсчётом)."""
+    ru = _count("SELECT COUNT(*) AS c FROM users WHERE tg_id > 0 AND language='ru'")
+    kz = _count("SELECT COUNT(*) AS c FROM users WHERE tg_id > 0 AND language='kz'")
     return {"ru": ru, "kz": kz}
 
 
 def new_users_by_lang(period_days: int) -> dict:
     since = _since(period_days)
     try:
-        ru = _count("SELECT COUNT(*) AS c FROM users WHERE language='ru' AND created_at >= ?", (since,))
-        kz = _count("SELECT COUNT(*) AS c FROM users WHERE language='kz' AND created_at >= ?", (since,))
+        ru = _count("SELECT COUNT(*) AS c FROM users WHERE tg_id > 0 AND language='ru' AND created_at >= ?", (since,))
+        kz = _count("SELECT COUNT(*) AS c FROM users WHERE tg_id > 0 AND language='kz' AND created_at >= ?", (since,))
         return {"ru": ru, "kz": kz}
     except Exception:
         return {"ru": 0, "kz": 0}
@@ -320,7 +320,22 @@ def build_stats_text() -> str:
     lines = ["📊 <b>Статистика бота</b>\n"]
 
     lines.append(f"🟢 Сейчас проходят тест: <b>{active_now()}</b>")
-    lines.append(f"👥 Всего пользователей: <b>{total_users()}</b>")
+    # v109: честно — кто реально в боте, кто заблокировал, кто только на сайте (services/user_census)
+    try:
+        from services import user_census as _uc
+        c = _uc.counts()
+        lines.append(f"✅ Живые в боте (бот может написать): <b>{c['ok']}</b>")
+        lines.append(f"🚫 Заблокировали бота: <b>{c['blocked']}</b>")
+        lines.append(f"👀 Ни разу не запускали бота в личке: <b>{c['not_started']}</b>")
+        if c["deactivated"]:
+            lines.append(f"🗑 Удалили аккаунт Telegram: <b>{c['deactivated']}</b>")
+        if c["unknown"]:
+            lines.append(f"❔ Ещё не проверены: <b>{c['unknown']}</b> — кнопка «👥 Пользователи: честный подсчёт»")
+        lines.append(f"🌐 Входили на сайт: <b>{c['site_all']}</b> · мини-приложение: <b>{c['app_all']}</b>")
+        lines.append(f"Всего людей из Telegram в базе: {c['people']}"
+                     + (f" · аккаунтов только сайта: {c['site_only']}" if c["site_only"] else ""))
+    except Exception as e:
+        lines.append(f"👥 Всего в базе: <b>{total_users()}</b> (честный подсчёт не собрался: {e})")
 
     # По языкам
     bl = users_by_language()

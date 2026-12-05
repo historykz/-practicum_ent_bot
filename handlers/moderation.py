@@ -139,46 +139,27 @@ async def cmd_moderation(message: Message, bot: Bot):
 
 
 async def _do_lock_chat(message: Message, bot: Bot):
-    """Закрыть чат: нельзя писать/медиа/стикеры, но реакции и инвайты можно."""
-    try:
-        perms = ChatPermissions(
-            can_send_messages=False,
-            can_send_audios=False,
-            can_send_documents=False,
-            can_send_photos=False,
-            can_send_videos=False,
-            can_send_video_notes=False,
-            can_send_voice_notes=False,
-            can_send_polls=False,
-            can_send_other_messages=False,   # стикеры/гифки
-            can_add_web_page_previews=False,
-            can_invite_users=True,            # добавлять людей можно
-        )
-        await bot.set_chat_permissions(message.chat.id, permissions=perms)
-    except Exception as e:
-        await message.reply(f"⚠️ Не смог закрыть чат: {e}\n\n"
-                            f"Проверь что бот — админ с правом «Изменение профиля группы».")
+    """Закрыть чат: нельзя писать, медиа и стикеры. Остальные права (добавление участников,
+    закрепление, профиль) не меняются — v109, services/chat_lock."""
+    from services import chat_lock
+    res = await chat_lock.set_sending(bot, message.chat.id, False)
+    if not res.get("ok"):
+        await message.reply(f"⚠️ Не смог закрыть чат: {res.get('error')}\n\n"
+                            f"Проверь что бот — админ с правом «Блокировка пользователей».")
         return
     await message.reply(
         "🔒 <b>Чат закрыт.</b>\n\n"
         "Писать, отправлять фото, голосовые и стикеры нельзя.\n"
-        "Реакции и добавление участников — разрешены.\n\n"
+        "Остальные права (добавление участников и др.) не менялись.\n\n"
         "Открыть: <code>+чат</code>", parse_mode="HTML")
 
 
 async def _do_unlock_chat(message: Message, bot: Bot):
-    """Открыть чат обратно."""
-    try:
-        perms = ChatPermissions(
-            can_send_messages=True, can_send_audios=True,
-            can_send_documents=True, can_send_photos=True,
-            can_send_videos=True, can_send_video_notes=True,
-            can_send_voice_notes=True, can_send_polls=True,
-            can_send_other_messages=True, can_add_web_page_previews=True,
-            can_invite_users=True)
-        await bot.set_chat_permissions(message.chat.id, permissions=perms)
-    except Exception as e:
-        await message.reply(f"⚠️ Не смог открыть чат: {e}")
+    """Открыть чат обратно (только отправку сообщений; остальные права как стоят)."""
+    from services import chat_lock
+    res = await chat_lock.set_sending(bot, message.chat.id, True)
+    if not res.get("ok"):
+        await message.reply(f"⚠️ Не смог открыть чат: {res.get('error')}")
         return
     await message.reply(
         "🔓 <b>Чат открыт!</b>\n\nМожно снова писать и общаться.",

@@ -3536,6 +3536,33 @@ def init_db() -> None:
             except Exception:
                 pass
 
+        # --- v109: ответы группового теста в чате по каждому вопросу (для экспорта по темам) ---
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS group_quiz_poll_answers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                group_quiz_id INTEGER NOT NULL,
+                tg_id INTEGER NOT NULL,
+                question_id INTEGER NOT NULL,
+                option_index INTEGER,
+                is_correct INTEGER DEFAULT 0,
+                answered_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(group_quiz_id, tg_id, question_id)
+            )
+        """)
+        for _sql in (
+            "CREATE INDEX IF NOT EXISTS idx_gqpa_gq ON group_quiz_poll_answers(group_quiz_id)",
+            "ALTER TABLE group_quizzes ADD COLUMN current_question_id INTEGER",
+            # v109: честный подсчёт пользователей (services/user_census.py)
+            "ALTER TABLE users ADD COLUMN bot_status TEXT",       # ok | blocked | not_started | deactivated
+            "ALTER TABLE users ADD COLUMN bot_checked_at TEXT",
+            "ALTER TABLE users ADD COLUMN pm_started_at TEXT",    # первый раз что-то сделал в личке с ботом
+            "CREATE INDEX IF NOT EXISTS idx_users_bot_status ON users(bot_status)",
+        ):
+            try:
+                cur.execute(_sql)
+            except Exception:
+                pass
+
         # «Копия изменена» — триггеры: ловят любую правку (сайт, бот, импорт)
         # без правок в каждом обработчике. Создаются последними, после всех ALTER.
         try:

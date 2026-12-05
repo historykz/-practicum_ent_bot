@@ -316,6 +316,20 @@ async def test_preview(request: web.Request) -> web.Response:
     return await test_web.render_runner(request, tg_id, user, test, attempt, preview=True)
 
 
+async def test_results_xlsx(request: web.Request) -> web.Response:
+    """v109: результаты теста в Excel — темы вопросов (баллы и %), первое прохождение ученика."""
+    await _admin(request)
+    from services import results_export as _rx
+    res = await asyncio.to_thread(_rx.test_xlsx, int(request.match_info["test_id"]))
+    if not res:
+        raise web.HTTPFound(f"/admin/tests/{request.match_info['test_id']}/results?message=Результатов пока нет")
+    blob, name, _n = res
+    from urllib.parse import quote
+    return web.Response(body=blob, headers={
+        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "Content-Disposition": f"attachment; filename=\"results.xlsx\"; filename*=UTF-8''{quote(name)}"})
+
+
 async def test_results(request: web.Request) -> web.Response:
     await _admin(request)
     test_id = int(request.match_info["test_id"])
@@ -347,3 +361,4 @@ def register_routes(app: web.Application) -> None:
     r.add_post("/admin/tests/{test_id:\\d+}/revoke-links", revoke_links)
     r.add_get("/admin/tests/{test_id:\\d+}/preview", test_preview)
     r.add_get("/admin/tests/{test_id:\\d+}/results", test_results)
+    r.add_get("/admin/tests/{test_id:\\d+}/results.xlsx", test_results_xlsx)

@@ -23,6 +23,17 @@ router = Router(name="notes_promo")
 log = logging.getLogger(__name__)
 
 
+def _census_mark(tg_id: int, err: Exception) -> None:
+    """v109: ответ Telegram на напоминание — в честный подсчёт (заблокировал / не запускал / удалён)."""
+    try:
+        from services import user_census as _uc
+        kind = _uc.classify(err)
+        if kind:
+            _uc.set_status(tg_id, kind)
+    except Exception:
+        pass
+
+
 def build_message(key: str):
     """Текст и клавиатура кампании — ровно то, что увидит человек."""
     camp = rs.get_campaign(key)
@@ -100,13 +111,15 @@ async def send_reminder(bot: Bot, tg_id: int, campaign: dict) -> str:
     try:
         await bot.send_message(tg_id, campaign["message_text"], reply_markup=kb,
                                parse_mode="HTML", disable_web_page_preview=True)
-    except TelegramForbiddenError:
+    except TelegramForbiddenError as e:
         await asyncio.to_thread(rs.mark_blocked, tg_id, campaign["id"])
+        await asyncio.to_thread(_census_mark, tg_id, e)
         return "bot_blocked"
     except TelegramBadRequest as e:
         msg = str(e).lower()
         if "chat not found" in msg or "user is deactivated" in msg:
             await asyncio.to_thread(rs.mark_blocked, tg_id, campaign["id"], "chat_unavailable")
+            await asyncio.to_thread(_census_mark, tg_id, e)
             return "chat_unavailable"
         await asyncio.to_thread(rs.mark_failed, tg_id, campaign["id"], str(e))
         return "failed"
