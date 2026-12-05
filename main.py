@@ -140,8 +140,12 @@ async def main() -> None:
     from services.chat_migration import ChatMigrationMiddleware
     bot.session.middleware(ChatMigrationMiddleware())
     # v111: цвета кнопок по правилам админа (Админ-панель → «🎨 Цвета кнопок»)
-    from services.button_colors import ButtonColorMiddleware
+    from services.button_colors import ButtonColorMiddleware, ensure_seeded as _bc_seed
     bot.session.middleware(ButtonColorMiddleware())
+    try:
+        _bc_seed()                  # v112: готовый набор цветов при первом запуске
+    except Exception as _e:
+        logging.warning("цвета кнопок: %s", _e)
     dp = Dispatcher()
 
     # Глобальный обработчик ошибок — снимает «загрузку» и не даёт боту падать
