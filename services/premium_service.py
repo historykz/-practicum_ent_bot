@@ -77,6 +77,8 @@ async def _notify_expired_once(bot: Bot) -> int:
 
 async def premium_expiry_loop(bot: Bot):
     """Бесконечный цикл проверки. Запускается в main.py."""
+    from services import tg_flow as _tgf
+    _tgf.set_priority(_tgf.LOW)        # v113: фоновые рассылки — после вопросов конкурса
     # Небольшая пауза на старте, чтобы дать боту прогреться
     await asyncio.sleep(60)
     while True:

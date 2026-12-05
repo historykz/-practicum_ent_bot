@@ -135,6 +135,40 @@ def db_lock():
         yield get_conn()
 
 
+@contextmanager
+def transaction():
+    """v113: несколько записей одним целым — либо все, либо ни одной.
+
+    Ответ ученика = строка ответа + сдвиг на следующий вопрос + счётчик. Раньше это были три
+    отдельные записи: если бот падал между ними, ответ был сохранён, а тест «стоял» на том же
+    вопросе. Внутри — обычные db.execute (замок тот же, повторный вход разрешён). Читать то,
+    что только что записали внутри транзакции, — через conn.execute(...), а не fetchone."""
+    with _lock:
+        conn = get_conn()
+        depth = getattr(_tl, "tx_depth", 0)
+        if depth:
+            _tl.tx_depth = depth + 1
+            try:
+                yield conn
+            finally:
+                _tl.tx_depth = depth
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        _tl.tx_depth = 1
+        try:
+            yield conn
+        except BaseException:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+        else:
+            conn.execute("COMMIT")
+        finally:
+            _tl.tx_depth = 0
+
+
 # Последний вставленный id — СВОЙ у каждого потока. Соединение записи одно
 # на всех, и «SELECT last_insert_rowid()» отдельным запросом под нагрузкой
 # возвращал id чужой вставки, сделанной другим потоком между INSERT и SELECT:
@@ -3633,12 +3667,97 @@ def init_db() -> None:
             )
         """)
         cur.execute("CREATE INDEX IF NOT EXISTS idx_bot_msg_cleanup_at ON bot_msg_cleanup(delete_at)")
+        # v113: к какому доступу/тесту/попытке относится сообщение — для «🧹 Удалить у всех сейчас»
+        for _sql in (
+            "ALTER TABLE bot_msg_cleanup ADD COLUMN access_id INTEGER",
+            "ALTER TABLE bot_msg_cleanup ADD COLUMN attempt_id INTEGER",
+            "ALTER TABLE bot_msg_cleanup ADD COLUMN test_id INTEGER",
+            "ALTER TABLE bot_msg_cleanup ADD COLUMN state TEXT DEFAULT 'wait'",      # wait | done | fail
+            "ALTER TABLE bot_msg_cleanup ADD COLUMN tries INTEGER DEFAULT 0",
+            "ALTER TABLE bot_msg_cleanup ADD COLUMN done_at TEXT",
+            "ALTER TABLE bot_msg_cleanup ADD COLUMN note TEXT",
+            "CREATE INDEX IF NOT EXISTS idx_bmc_state_at ON bot_msg_cleanup(state, delete_at)",
+            "CREATE INDEX IF NOT EXISTS idx_bmc_access ON bot_msg_cleanup(access_id, state)",
+            "CREATE INDEX IF NOT EXISTS idx_bmc_test ON bot_msg_cleanup(test_id, state)",
+            "CREATE INDEX IF NOT EXISTS idx_bmc_attempt ON bot_msg_cleanup(attempt_id)",
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_bmc_msg ON bot_msg_cleanup(chat_id, message_id)",
+        ):
+            try:
+                cur.execute(_sql)
+            except Exception:
+                pass
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS msg_purges (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scope TEXT NOT NULL,                  -- access | test
+                ref_id INTEGER NOT NULL,
+                include_active INTEGER DEFAULT 0,
+                requested_by INTEGER,
+                requested_at TEXT,
+                notify_chat INTEGER,
+                total INTEGER DEFAULT 0,
+                finished_at TEXT
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS group_quiz_mistakes (
+                group_quiz_id INTEGER NOT NULL,
+                tg_id INTEGER NOT NULL,
+                used_at TEXT,
+                PRIMARY KEY (group_quiz_id, tg_id)
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS group_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                test_id INTEGER NOT NULL,
+                chat_id INTEGER NOT NULL,
+                chat_title TEXT DEFAULT '',
+                fmt TEXT DEFAULT 'text',
+                tpq INTEGER,
+                mistakes TEXT DEFAULT 'allow',
+                start_at TEXT,
+                status TEXT DEFAULT 'draft',          -- draft | planned | started | failed | cancelled
+                group_quiz_id INTEGER,
+                note TEXT,
+                created_by INTEGER,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS test_access_final (
+                access_id INTEGER PRIMARY KEY,
+                saved_at TEXT,
+                rows TEXT
+            )
+        """)
         for _sql in (
             "ALTER TABLE tests ADD COLUMN question_format TEXT DEFAULT 'text'",   # text | image
             "ALTER TABLE test_attempts ADD COLUMN access_id INTEGER",
             "ALTER TABLE test_attempts ADD COLUMN ct_deadline_at TEXT",
             "ALTER TABLE test_attempts ADD COLUMN end_reason TEXT",              # time | closed | left
             "CREATE INDEX IF NOT EXISTS idx_attempts_access ON test_attempts(access_id)",
+            # v113: итог попытки по доступу хранится сразу — рейтинг одним запросом, без пересчёта
+            "ALTER TABLE test_attempts ADD COLUMN finalized_at TEXT",
+            "ALTER TABLE test_attempts ADD COLUMN result_sent_at TEXT",      # итог ученику доставлен
+            "ALTER TABLE test_attempts ADD COLUMN result_msg_id INTEGER",    # сообщение с итогом (для правки)
+            # v114: разбор ошибок — один раз; все картинки попытки удаляются в одно время (начало + 24 ч)
+            "ALTER TABLE test_attempts ADD COLUMN mistakes_used_at TEXT",
+            "ALTER TABLE test_attempts ADD COLUMN media_delete_at TEXT",
+            # v114: тест в чате картинками, своё время на вопрос, разбор ошибок в личке
+            "ALTER TABLE tests ADD COLUMN group_format TEXT DEFAULT 'text'",      # text | image
+            "ALTER TABLE group_quizzes ADD COLUMN fmt TEXT",
+            "ALTER TABLE group_quizzes ADD COLUMN tpq INTEGER",
+            "ALTER TABLE group_quizzes ADD COLUMN mistakes TEXT DEFAULT 'allow'",  # allow | deny
+            "ALTER TABLE group_quizzes ADD COLUMN media_delete_at TEXT",
+            "ALTER TABLE group_quizzes ADD COLUMN run_id INTEGER",
+            "ALTER TABLE bot_msg_cleanup ADD COLUMN group_quiz_id INTEGER",
+            "CREATE INDEX IF NOT EXISTS idx_bmc_gq ON bot_msg_cleanup(group_quiz_id)",
+            "ALTER TABLE test_attempts ADD COLUMN ct_score REAL",
+            "ALTER TABLE test_attempts ADD COLUMN ct_max REAL",
+            "ALTER TABLE test_attempts ADD COLUMN ct_seconds INTEGER",
+            "ALTER TABLE test_attempts ADD COLUMN ct_net_seconds INTEGER",
+            "CREATE INDEX IF NOT EXISTS idx_attempts_access_st ON test_attempts(access_id, status, user_id)",
         ):
             try:
                 cur.execute(_sql)

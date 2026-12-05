@@ -1629,6 +1629,8 @@ def _trim_log() -> None:
 async def loop(bot) -> None:
     """Уборка уведомлений, перепроверка ограниченных, снятие ограничений в выключенных группах,
     раз в полчаса — проверка прав бота."""
+    from services import tg_flow as _tgf
+    _tgf.set_priority(_tgf.LOW)        # v113: фоновые рассылки — после вопросов конкурса
     last_recheck = time.monotonic()
     last_release = 0.0
     last_health = time.monotonic() - 1800 + 60          # первая проверка прав — через минуту после запуска

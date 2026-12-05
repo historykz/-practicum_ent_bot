@@ -75,6 +75,12 @@ async def _gate(event: ChatMemberUpdated, bot: Bot) -> None:
 async def on_channel_member_changed(event: ChatMemberUpdated, bot: Bot):
     chat = event.chat
     try:
+        # v113: тест по доступу через канал — вступил/вышел знаем сразу, без запроса к Telegram
+        from services import channel_tests as _ct
+        _ct.set_member(chat.id, event.new_chat_member.user.id, _inside(event.new_chat_member))
+    except Exception as e:
+        log.debug("кэш участников канала: %s", e)
+    try:
         await _gate(event, bot)
     except Exception as e:
         log.warning("обязательная подписка (событие участника): %s", e)

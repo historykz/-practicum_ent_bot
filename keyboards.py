@@ -476,6 +476,13 @@ def admin_test_actions_kb(test_id: int, lang: str, is_private: bool = False,
         _fmt = None
     kb.button(text=("🖼 Вопросы картинками: ✅ вкл" if _fmt == "image" else "🖼 Вопросы картинками: выкл"),
               callback_data=f"qfmt:{test_id}")
+    try:
+        _gfmt = (_db.fetchone("SELECT group_format FROM tests WHERE id=?", (test_id,)) or {}).get("group_format")
+    except Exception:
+        _gfmt = None
+    kb.button(text=("👥 В чате: 🖼 картинками" if _gfmt == "image" else "👥 В чате: 📝 текстом (опросы)"),
+              callback_data=f"gfmt:{test_id}")
+    kb.button(text="👥 Провести в групповом чате", callback_data=f"gr:new:{test_id}")
     kb.button(text="📤 Экспорт JSON", callback_data=f"admexport_json:{test_id}")
     kb.button(text="📋 Черновики", callback_data=f"admdrafts:{test_id}")
     if is_private:

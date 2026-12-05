@@ -95,7 +95,9 @@ def _mark_activity(chat_id, tg_id) -> None:
 # ============ ПУБЛИЧНЫЕ API ============
 
 async def start_lobby(bot: Bot, test: dict, chat_id: int,
-                      admin_tg_id: int, language: str = "ru") -> tuple[bool, str, Optional[int]]:
+                      admin_tg_id: int, language: str = "ru", fmt: Optional[str] = None,
+                      tpq: Optional[int] = None, mistakes: Optional[str] = None,
+                      run_id: Optional[int] = None) -> tuple[bool, str, Optional[int]]:
     """
     Возвращает (ok, message_or_error, group_quiz_id).
     """
@@ -119,17 +121,19 @@ async def start_lobby(bot: Bot, test: dict, chat_id: int,
         pass
 
     # Создаём сессию
+    # v114: формат вопросов в чате — из мастера или настройка теста «👥 В чате: картинки»
+    fmt = fmt or (test.get('group_format') if test.get('group_format') in ('text', 'image') else None) or 'text'
     db.execute(
-        """INSERT INTO group_quizzes (chat_id, test_id, started_by, status, language)
-           VALUES (?,?,?,?,?)""",
-        (chat_id, test['id'], admin_tg_id, 'lobby', language))
+        """INSERT INTO group_quizzes (chat_id, test_id, started_by, status, language, fmt, tpq, mistakes, run_id)
+           VALUES (?,?,?,?,?,?,?,?,?)""",
+        (chat_id, test['id'], admin_tg_id, 'lobby', language, fmt, tpq, mistakes or 'allow', run_id))
     gq_id = db.fetchone("SELECT last_insert_rowid() AS id")['id']
 
     # Считаем кол-во вопросов
     qcount_row = db.fetchone(
         "SELECT COUNT(*) AS c FROM questions WHERE test_id=?", (test['id'],))
     qcount = qcount_row['c'] if qcount_row else 0
-    time_per_q = test.get('time_per_question') or 30
+    time_per_q = tpq or test.get('time_per_question') or 30
 
     author = config.SHARE_AUTHOR_LABEL or "—"
     title = escape_html(test.get('title') or '—')
@@ -139,7 +143,9 @@ async def start_lobby(bot: Bot, test: dict, chat_id: int,
         f"🎲 <b>Приготовьтесь пройти тест «{title}»</b>\n\n"
         f"{author_line}"
         f"🖊 {qcount} вопросов\n"
-        f"⏱ {time_per_q} секунд на вопрос\n\n"
+        f"⏱ {time_per_q} секунд на вопрос\n"
+        + ("🖼 Вопросы картинками, ответ — кнопкой под картинкой (ваш выбор видите только вы)\n" if fmt == "image" else "")
+        + "\n"
         f"🏁 Вопросы появятся, когда хотя бы {MIN_PLAYERS} человека нажмут «Пройти тест».\n"
         f"💡 <b>Важно:</b> отвечать может каждый! Даже если не нажал «Пройти тест» — "
         f"твои ответы засчитаются, и ты попадёшь в топ-20.\n\n"
@@ -543,9 +549,11 @@ async def _countdown_and_start(bot: Bot, gq_id: int):
             logger.warning("тест #%s: «Тест начался» не ушло: %s", gq_id, e)
 
         # Переводим в running, обнуляем индекс
+        from datetime import timedelta as _tdl
         db.execute(
-            "UPDATE group_quizzes SET status='running', started_at=?, current_question_index=0 WHERE id=?",
-            (now_iso(), gq_id))
+            "UPDATE group_quizzes SET status='running', started_at=?, current_question_index=0, "
+            "media_delete_at=COALESCE(media_delete_at, ?) WHERE id=?",
+            (now_iso(), (datetime.utcnow() + _tdl(hours=24)).isoformat(timespec="seconds"), gq_id))
 
         await _send_question(bot, gq_id)
     except asyncio.CancelledError:
@@ -597,10 +605,13 @@ async def _send_question(bot: Bot, gq_id: int):
     options = [o['text'] for o in options_rows]
     correct_idx = next((i for i, o in enumerate(options_rows) if o['is_correct']), 0)
 
-    time_per_q = test['time_per_question'] or 30
+    time_per_q = gq.get('tpq') or test['time_per_question'] or 30
     open_period = max(5, min(600, time_per_q))
 
     total = len(qids)
+    if (gq.get('fmt') or 'text') == 'image':
+        await _send_image_question(bot, gq, qids, idx, question, options_rows, correct_idx, open_period)
+        return
     qtext = (question['text'] or "")[:290]
     if len(qtext) > 290:
         qtext = qtext[:287] + "..."
@@ -740,6 +751,8 @@ async def _question_timeout(bot: Bot, gq_id: int, sleep_seconds: int):
             return
         # Старый опрос НЕ забываем (v110): ответ на него мог быть нажат вовремя,
         # а дойти от Telegram позже — его тоже надо засчитать
+        if (gq.get('fmt') or 'text') == 'image':
+            await _close_image_question(bot, gq, gq['current_question_index'])
         # Следующий
         db.execute(
             "UPDATE group_quizzes SET current_question_index=current_question_index+1 WHERE id=?",
@@ -804,8 +817,22 @@ async def on_poll_answer(bot: Bot, poll_id: str, option_ids: list[int],
     if not option_ids:
         # Сняли голос — игнор
         return True
-    _mark_activity(gq['chat_id'], user.id)
+    chosen = option_ids[0]
+    correct_idx = info.get("correct")
+    if correct_idx is None:
+        correct_idx = gq['current_poll_correct_index']
+    qid = info.get("qid") or gq.get('current_question_id')
+    _record_answer(gq, user, qid, chosen, correct_idx, started_raw=info.get("sent_at") or gq['current_question_started_at'])
+    return True
 
+
+def _record_answer(gq: dict, user, qid, chosen: int, correct_idx, started_raw: Optional[str] = None,
+                   started_ts: Optional[float] = None) -> str:
+    """Ответ одного участника на вопрос теста в чате (опрос или кнопка под картинкой).
+    'ok' — засчитан; 'dup' — на этот вопрос уже отвечал (второй балл не даём); 'err'.
+    v114: общая для опросов и кнопок — один и тот же учёт, рейтинг и Excel."""
+    gq_id = gq['id']
+    _mark_activity(gq['chat_id'], user.id)
     # Игрок зарегистрирован? Если нет — регистрируем на лету
     player = db.fetchone(
         "SELECT * FROM group_quiz_players WHERE group_quiz_id=? AND tg_id=?",
@@ -818,7 +845,7 @@ async def on_poll_answer(bot: Bot, poll_id: str, option_ids: list[int],
         uname = getattr(user, 'username', None) or ""
         try:
             db.execute(
-                "INSERT INTO group_quiz_players "
+                "INSERT OR IGNORE INTO group_quiz_players "
                 "(group_quiz_id, tg_id, username, full_name) VALUES (?,?,?,?)",
                 (gq_id, user.id, uname, full_name))
         except Exception as e:
@@ -827,18 +854,15 @@ async def on_poll_answer(bot: Bot, poll_id: str, option_ids: list[int],
             "SELECT * FROM group_quiz_players WHERE group_quiz_id=? AND tg_id=?",
             (gq_id, user.id))
         if not player:
-            return True
+            return "err"
 
-    chosen = option_ids[0]
-    correct_idx = info.get("correct")
-    if correct_idx is None:
-        correct_idx = gq['current_poll_correct_index']
     is_ok = chosen == correct_idx
 
     # Время ответа — от отправки СВОЕГО вопроса
     answer_time = 0
-    started_raw = info.get("sent_at") or gq['current_question_started_at']
-    if started_raw:
+    if started_ts:
+        answer_time = max(0, int(time.time() - started_ts))
+    elif started_raw:
         try:
             started = datetime.fromisoformat(started_raw)
             answer_time = max(0, int((datetime.utcnow() - started).total_seconds()))
@@ -847,26 +871,18 @@ async def on_poll_answer(bot: Bot, poll_id: str, option_ids: list[int],
 
     # Ответ на этот вопрос (для экспорта по темам). Повтор того же вопроса
     # (после «пауза → продолжить» он уходит новым опросом) второй балл не даёт.
-    qid = info.get("qid") or gq.get('current_question_id')
-    if qid:
-        try:
-            cur = db.execute("INSERT OR IGNORE INTO group_quiz_poll_answers (group_quiz_id, tg_id, question_id, "
+    # v114: ответ и счётчик игрока — одной транзакцией
+    with db.transaction() as _c:
+        if qid:
+            cur = _c.execute("INSERT OR IGNORE INTO group_quiz_poll_answers (group_quiz_id, tg_id, question_id, "
                              "option_index, is_correct) VALUES (?,?,?,?,?)",
                              (gq_id, user.id, int(qid), int(chosen), 1 if is_ok else 0))
             if getattr(cur, "rowcount", 1) == 0:
-                return True
-        except Exception as e:
-            logger.warning("ответ по вопросу #%s: %s", gq_id, e)
-
-    if is_ok:
-        db.execute(
-            "UPDATE group_quiz_players SET correct_answers=correct_answers+1, "
-            "total_time_seconds=total_time_seconds+? WHERE id=?",
-            (answer_time, player['id']))
-    else:
-        db.execute(
-            "UPDATE group_quiz_players SET wrong_answers=wrong_answers+1, "
-            "total_time_seconds=total_time_seconds+? WHERE id=?",
+                return "dup"
+        _c.execute(
+            "UPDATE group_quiz_players SET " + ("correct_answers=correct_answers+1" if is_ok
+                                                else "wrong_answers=wrong_answers+1") +
+            ", total_time_seconds=total_time_seconds+? WHERE id=?",
             (answer_time, player['id']))
     if gq['status'] == 'finished':
         # Итоги уже подведены, а ответ дошёл позже — поправим статистику теста (рейтинг)
@@ -874,7 +890,7 @@ async def on_poll_answer(bot: Bot, poll_id: str, option_ids: list[int],
             _restat_late(dict(gq), user.id)
         except Exception as e:
             logger.warning("опоздавший ответ #%s: статистика: %s", gq_id, e)
-    return True
+    return "ok"
 
 
 def _restat_late(gq: dict, tg_id: int) -> None:
@@ -900,6 +916,11 @@ async def _finalize(bot: Bot, gq_id: int, aborted: bool = False):
     # Чистим таймеры. Опросы теста помним ещё KEEP_POLLS_AFTER_END секунд — для опоздавших ответов
     await _cancel_quiz_timers(gq_id)
     _forget_polls_later(gq_id)
+    if (gq.get('fmt') or 'text') == 'image' and aborted:
+        try:
+            await _close_image_question(bot, gq, gq['current_question_index'])
+        except Exception as e:
+            logger.warning("тест #%s: закрыть вопрос: %s", gq_id, e)
 
     db.execute(
         "UPDATE group_quizzes SET status='finished', finished_at=? WHERE id=?",
@@ -934,7 +955,7 @@ async def _finalize(bot: Bot, gq_id: int, aborted: bool = False):
 
     # Лидерборд: ТОП-20, при равенстве правильных — кто ответил быстрее
     text = _build_leaderboard_text(title, qids_count, players, aborted=aborted)
-    kb = _final_kb(test['id'] if test else None)
+    kb = _final_kb(test['id'] if test else None, gq)
     await _send_leaderboard(bot, gq_id, gq['chat_id'], text, kb)
     # v110: следом — Excel со всеми участниками (если включено у раздела теста)
     await _send_results_file(bot, gq_id, gq['chat_id'], dict(test) if test else None)
@@ -1047,9 +1068,15 @@ def _build_leaderboard_text(title: str, qcount: int, players: list[dict],
     return "\n".join(lines)
 
 
-def _final_kb(test_id: Optional[int]) -> InlineKeyboardMarkup:
+def _final_kb(test_id: Optional[int], gq: Optional[dict] = None) -> InlineKeyboardMarkup:
     bu = config.BOT_USERNAME or "bot"
     rows = []
+    if gq and (gq.get('mistakes') or 'allow') != 'deny':
+        # v114: свои ошибки — только в личке, чтобы не раскрывать ответы в чате; 1 раз, 10 минут
+        rows.append([InlineKeyboardButton(
+            text=f"📝 Мои ошибки — в личке (1 раз, {GROUP_MISTAKES_MINUTES} мин)",
+            url=f"https://t.me/{bu}?start=gqm_{gq['id']}",
+        )])
     if test_id:
         rows.append([InlineKeyboardButton(
             text="▶️ Пройти тест в ЛС",
@@ -1275,7 +1302,9 @@ async def pause_quiz(bot: Bot, chat_id: int, requester_tg_id: int = 0) -> tuple:
     if t and not t.done():
         t.cancel()
     try:
-        if gq.get('current_poll_message_id'):
+        if (gq.get('fmt') or 'text') == 'image':
+            await _close_image_question(bot, gq, gq['current_question_index'], paused=True)
+        elif gq.get('current_poll_message_id'):
             await bot.stop_poll(chat_id, gq['current_poll_message_id'])
     except Exception:
         pass
@@ -1297,3 +1326,262 @@ async def resume_quiz(bot: Bot, chat_id: int, requester_tg_id: int = 0) -> tuple
     # балл не получит: ответ на вопрос засчитывается один раз (group_quiz_poll_answers)
     await _send_question(bot, gq['id'])
     return True, "ok"
+
+
+# ===================== v114: тест в чате картинками =====================
+# Вопрос — одна общая картинка на всех (без персонального знака, рисуется один раз), под ней кнопки
+# «А Б С Д». Каждое нажатие — ответ ЭТОГО человека: засчитывается первый, во всплывашке видит только он
+# сам; кнопки остаются для остальных. Когда время вышло — кнопки убираются, под картинкой правильный
+# ответ и сколько ответили. Ответы идут в те же таблицы, что и опросы (рейтинг, Excel, статистика).
+
+IMG_GRACE_SECONDS = 3          # запас на доставку нажатия от Telegram
+GROUP_MISTAKES_MINUTES = 10
+_img_q: dict = {}              # (gq_id, idx) -> данные вопроса-картинки
+_gq_cache: dict = {}           # gq_id -> (момент, строка) — 2000 нажатий не читают базу 2000 раз
+
+
+def _gq_row(gq_id: int, ttl: float = 1.0) -> Optional[dict]:
+    hit = _gq_cache.get(gq_id)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    row = db.fetchone("SELECT * FROM group_quizzes WHERE id=?", (gq_id,))
+    _gq_cache[gq_id] = (time.time(), row)
+    if len(_gq_cache) > 500:
+        _gq_cache.clear()
+    return row
+
+
+def _gq_media_at(gq: dict):
+    from services import channel_tests as _ct
+    at = _ct.parse(gq.get('media_delete_at'))
+    if at:
+        return at
+    st = _ct.parse(gq.get('started_at')) or _ct.now()
+    from datetime import timedelta as _td
+    at = st + _td(hours=24)
+    db.execute("UPDATE group_quizzes SET media_delete_at=COALESCE(media_delete_at, ?) WHERE id=?",
+               (_ct.iso(at), gq['id']))
+    return at
+
+
+def _image_kb(gq_id: int, idx: int, n: int) -> InlineKeyboardMarkup:
+    from services.question_image import letter
+    btns = [InlineKeyboardButton(text=letter(i), callback_data=f"gqa:{gq_id}:{idx}:{i}") for i in range(n)]
+    rows = [btns[k:k + 5] for k in range(0, len(btns), 5)]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _send_image_question(bot: Bot, gq: dict, qids: list, idx: int, question: dict, options_rows: list,
+                               correct_idx: int, open_period: int) -> None:
+    from aiogram.types import BufferedInputFile
+    from services import channel_tests as _ct
+    from services import question_image as qi
+    from services import tg_flow
+    gq_id, chat_id = gq['id'], gq['chat_id']
+    total, n, qid = len(qids), idx + 1, qids[idx]
+    options = [o['text'] or "" for o in options_rows]
+    sent = []
+    key = None
+    try:
+        with tg_flow.priority(tg_flow.HIGH):
+            photo = question.get('photo_file_id') or question.get('image_file_id')
+            if photo:
+                try:
+                    pm = await _tg(bot.send_photo, chat_id=chat_id, photo=photo, protect_content=True)
+                    sent.append(pm.message_id)
+                except TelegramBadRequest as e:
+                    logger.warning("тест #%s: картинка-контекст не ушла: %s", gq_id, e)
+            key, fid, data = await qi.shared_question(question.get('text') or "", options, n, total)
+            caption = (f"<b>Вопрос {n}/{total}</b> · ⏱ {open_period} сек\n"
+                       f"Выберите правильный ответ:")
+            msg = await _tg(bot.send_photo, chat_id=chat_id,
+                            photo=fid or BufferedInputFile(data, filename="q.jpg"),
+                            caption=caption, parse_mode="HTML", reply_markup=_image_kb(gq_id, idx, len(options)),
+                            protect_content=True)
+    except TelegramBadRequest as e:
+        if key:
+            qi.upload_done(key)
+        logger.warning("Тест #%s: вопрос-картинка %s не принят Telegram: %s — пропуск", gq_id, n, e)
+        _send_fails.pop(gq_id, None)
+        db.execute("UPDATE group_quizzes SET current_question_index=current_question_index+1 WHERE id=?", (gq_id,))
+        await _send_question(bot, gq_id)
+        return
+    except Exception as e:
+        if key:
+            qi.upload_done(key)
+        k = _send_fails.get(gq_id, 0) + 1
+        _send_fails[gq_id] = k
+        if k > SEND_RETRIES:
+            logger.error("Тест #%s: вопрос %s так и не ушёл (%s) — останавливаю тест", gq_id, n, e)
+            _send_fails.pop(gq_id, None)
+            await _finalize(bot, gq_id, aborted=True)
+            return
+        logger.warning("Тест #%s: вопрос %s не ушёл (%s), повтор %s через %s с", gq_id, n, e, k, 5 * k)
+        _question_timers[gq_id] = asyncio.create_task(_resend_question(bot, gq_id, 5 * k))
+        return
+    _send_fails.pop(gq_id, None)
+    if not fid:
+        qi.remember_file_id(key, msg.photo[-1].file_id if getattr(msg, "photo", None) else "")  # другим — без загрузки
+    sent.append(msg.message_id)
+    info = {"gq": gq_id, "qid": qid, "correct": correct_idx, "sent_at": now_iso(), "sent_at_ts": time.time(),
+            "msg_id": msg.message_id, "n_opts": len(options), "tpq": open_period, "idx": idx, "n": n, "total": total}
+    _img_q[(gq_id, idx)] = info
+    from services import poll_routes as _pr
+    _pr.save(f"gimg:{gq_id}:{idx}", "gimg", info)
+    db.execute(
+        """UPDATE group_quizzes SET current_poll_id=?, current_poll_message_id=?, current_poll_correct_index=?,
+              current_poll_options=?, current_question_started_at=?, current_question_id=? WHERE id=?""",
+        (f"gimg:{gq_id}:{idx}", msg.message_id, correct_idx, json.dumps(options, ensure_ascii=False), now_iso(),
+         qid, gq_id))
+    _gq_cache.pop(gq_id, None)
+    try:
+        # все картинки теста удаляются в одно время: старт теста + 24 ч (нажатия срок не продлевают)
+        _ct.schedule_delete(chat_id, sent, _gq_media_at(gq), test_id=gq['test_id'], group_quiz_id=gq_id)
+    except Exception as e:
+        logger.warning("тест #%s: запись картинок к удалению: %s", gq_id, e)
+    existing = _question_timers.pop(gq_id, None)
+    if existing and not existing.done() and existing is not asyncio.current_task():
+        existing.cancel()
+    _question_timers[gq_id] = asyncio.create_task(_question_timeout(bot, gq_id, open_period + 1))
+
+
+def _img_route(gq_id: int, idx: int) -> Optional[dict]:
+    info = _img_q.get((gq_id, idx))
+    if info is not None:
+        return info
+    from services import poll_routes as _pr
+    info = _pr.get(f"gimg:{gq_id}:{idx}", "gimg")
+    if info:
+        _img_q[(gq_id, idx)] = info
+    return info
+
+
+async def _close_image_question(bot: Bot, gq: dict, idx: int, paused: bool = False) -> None:
+    """Время вышло: убрать кнопки, под картинкой — правильный ответ и сколько ответили."""
+    info = _img_route(gq['id'], idx)
+    if not info or info.get("closed"):
+        return
+    info["closed"] = True
+    from services.question_image import letter
+    if paused:
+        caption = f"<b>Вопрос {info['n']}/{info['total']}</b>\n⏸ Тест на паузе — вопрос придёт снова."
+    else:
+        r = db.fetchone("SELECT COUNT(*) AS n, SUM(is_correct) AS ok FROM group_quiz_poll_answers "
+                        "WHERE group_quiz_id=? AND question_id=?", (gq['id'], info['qid'])) or {}
+        cnt, ok = int(r.get("n") or 0), int(r.get("ok") or 0)
+        caption = (f"<b>Вопрос {info['n']}/{info['total']}</b>\n"
+                   f"✅ Правильный ответ: <b>{letter(int(info['correct']))}</b>\n"
+                   f"👥 Ответили: {cnt}" + (f" · верно {round(100 * ok / cnt)}%" if cnt else ""))
+    from services import tg_flow
+    try:
+        with tg_flow.priority(tg_flow.HIGH):
+            await _tg(bot.edit_message_caption, chat_id=gq['chat_id'], message_id=info['msg_id'], caption=caption,
+                      parse_mode="HTML", reply_markup=None)
+    except Exception as e:
+        logger.info("тест #%s: подпись вопроса %s: %s", gq['id'], info.get('n'), e)
+
+
+async def on_image_answer(bot: Bot, call) -> str:
+    """Нажатие «А/Б/С/Д» под картинкой. Возвращает текст всплывашки (видит только нажавший)."""
+    from services.question_image import letter
+    try:
+        _, gq_s, idx_s, opt_s = call.data.split(":")
+        gq_id, idx, opt = int(gq_s), int(idx_s), int(opt_s)
+    except (ValueError, AttributeError):
+        return ""
+    info = _img_route(gq_id, idx)
+    if not info:
+        return "⏱ Этот вопрос уже закрыт."
+    if not (0 <= opt < int(info.get("n_opts") or 0)):
+        return ""
+    if time.time() > float(info.get("sent_at_ts") or 0) + int(info.get("tpq") or 30) + IMG_GRACE_SECONDS:
+        return "⏱ Время на этот вопрос вышло."
+    gq = _gq_row(gq_id)
+    if not gq or gq['status'] not in ('running',):
+        return "⏸ Тест на паузе." if gq and gq['status'] == 'paused' else "Тест уже завершён."
+    res = _record_answer(gq, call.from_user, info['qid'], opt, int(info['correct']), started_ts=info.get("sent_at_ts"))
+    if res == "dup":
+        prev = db.fetchone("SELECT option_index FROM group_quiz_poll_answers WHERE group_quiz_id=? AND tg_id=? "
+                           "AND question_id=?", (gq_id, call.from_user.id, info['qid']))
+        p = letter(int(prev["option_index"])) if prev and prev.get("option_index") is not None else "—"
+        return f"Ваш ответ уже принят: {p}. Изменить нельзя."
+    if res != "ok":
+        return "⚠️ Не получилось принять ответ, нажмите ещё раз."
+    return f"✅ Ответ принят: {letter(opt)}"
+
+
+# ---------- разбор ошибок теста в чате — в личке, 1 раз, 10 минут ----------
+
+def claim_group_mistakes(gq_id: int, tg_id: int) -> tuple:
+    from services import channel_tests as _ct
+    gq = db.fetchone("SELECT * FROM group_quizzes WHERE id=?", (int(gq_id),))
+    if not gq or (gq.get('mistakes') or 'allow') == 'deny':
+        return False, _ct.MISTAKES_TEXT["deny"]
+    if gq['status'] != 'finished':
+        return False, "Разбор откроется, когда тест в чате закончится."
+    fin = _ct.parse(gq.get('finished_at'))
+    from datetime import timedelta as _td
+    if not fin or _ct.now() > fin + _td(minutes=GROUP_MISTAKES_MINUTES):
+        return False, _ct.MISTAKES_TEXT["expired"]
+    if not db.fetchone("SELECT id FROM group_quiz_players WHERE group_quiz_id=? AND tg_id=?", (gq['id'], tg_id)):
+        return False, "Вы не отвечали в этом тесте."
+    cur = db.execute("INSERT OR IGNORE INTO group_quiz_mistakes (group_quiz_id, tg_id, used_at) VALUES (?,?,?)",
+                     (gq['id'], tg_id, _ct.iso(_ct.now())))
+    if getattr(cur, "rowcount", 1) != 1:
+        return False, _ct.MISTAKES_TEXT["used"]
+    return True, ""
+
+
+async def send_group_mistakes(bot: Bot, gq_id: int, tg_id: int) -> str:
+    """Ошибки участника теста в чате — ему в личку (картинками со знаком, если тест шёл картинками)."""
+    from aiogram.types import BufferedInputFile
+    from services import channel_tests as _ct
+    from services import question_image as qi
+    gq = db.fetchone("SELECT * FROM group_quizzes WHERE id=?", (int(gq_id),))
+    u = db.fetchone("SELECT username, first_name, last_name FROM users WHERE tg_id=?", (tg_id,)) or {}
+    qids = _list_question_ids(gq['test_id'])[:max(0, int(gq['current_question_index'] or 0) + 1)]
+    ans = {r["question_id"]: r for r in db.fetchall(
+        "SELECT question_id, option_index, is_correct FROM group_quiz_poll_answers WHERE group_quiz_id=? AND tg_id=?",
+        (gq['id'], tg_id))}
+    img = (gq.get('fmt') or 'text') == 'image'
+    at = _gq_media_at(gq) if img else None
+    name = qi.display_name("", u.get("first_name") or "", u.get("last_name") or "")
+    sent, n_bad = [], 0
+    for n, qid in enumerate(qids, 1):
+        a = ans.get(qid)
+        if a and a["is_correct"]:
+            continue
+        q = db.fetchone("SELECT * FROM questions WHERE id=?", (qid,))
+        if not q:
+            continue
+        opts = db.fetchall("SELECT id, text, is_correct FROM question_options WHERE question_id=? "
+                           "ORDER BY COALESCE(order_num, id)", (qid,))
+        correct = {i for i, o in enumerate(opts) if o["is_correct"]}
+        chosen = {int(a["option_index"])} if a and a.get("option_index") is not None else set()
+        n_bad += 1
+        try:
+            if img:
+                data = await qi.render_question_async(q.get("text") or "", [o["text"] for o in opts], n, len(qids),
+                                                      u.get("username") or "", tg_id,
+                                                      {"correct": correct, "chosen": chosen},
+                                                      f"Ошибка: вопрос {n} из {len(qids)}", name=name)
+                m = await bot.send_photo(tg_id, BufferedInputFile(data, "e.jpg"), protect_content=True)
+            else:
+                your = ", ".join(f"{qi.letter(i)}) {opts[i]['text']}" for i in sorted(chosen)) or "нет ответа"
+                right = ", ".join(f"{qi.letter(i)}) {opts[i]['text']}" for i in sorted(correct))
+                m = await bot.send_message(tg_id, f"❌ <b>Вопрос {n} из {len(qids)}</b>\n{escape_html(q['text'] or '')}\n\n"
+                                                  f"Ваш ответ: {escape_html(your)}\n✅ Правильный ответ: {escape_html(right)}",
+                                           parse_mode="HTML", protect_content=True)
+            sent.append(m.message_id)
+        except Exception as e:
+            logger.warning("разбор теста в чате #%s для %s: %s", gq_id, tg_id, e)
+    if not n_bad:
+        return "Ошибок нет — все ответы верные."
+    if at:
+        try:
+            m = await bot.send_message(tg_id, f"🕒 Разбор удалится {_ct.when(at)}.")
+            sent.append(m.message_id)
+        except Exception:
+            pass
+    _ct.schedule_delete(tg_id, sent, at, test_id=gq['test_id'], group_quiz_id=gq['id'])
+    return ""
