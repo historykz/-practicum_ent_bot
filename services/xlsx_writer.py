@@ -176,3 +176,24 @@ def build_grouped_book(sheets: list) -> bytes:
     return _package([sh["name"] for sh in sheets],
                     [_grouped_sheet_xml(sh["fixed"], sh["groups"], sh["sub"], sh["rows"], sh.get("tail", ()))
                      for sh in sheets])
+
+
+def _plain_sheet_xml(headers: list, rows: list) -> str:
+    """Лист как у build(): жирная шапка в одну строку, закреплена, ширина по содержимому."""
+    widths = [len(str(h)) for h in headers]
+    for r in rows:
+        for i, v in enumerate(r[:len(headers)]):
+            widths[i] = max(widths[i], min(60, len(str(v if v is not None else ""))))
+    cols = "".join(f'<col min="{i + 1}" max="{i + 1}" width="{w + 3}" customWidth="1"/>' for i, w in enumerate(widths))
+    body = ['<row r="1">' + "".join(_cell(f"{_col(i)}1", h, 1) for i, h in enumerate(headers)) + "</row>"]
+    for n, r in enumerate(rows, start=2):
+        body.append(f'<row r="{n}">' + "".join(_cell(f"{_col(i)}{n}", v) for i, v in enumerate(r[:len(headers)])) + "</row>")
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
+            f'</sheetView></sheetViews><cols>{cols}</cols><sheetData>{"".join(body)}</sheetData></worksheet>')
+
+
+def build_book(sheets: list) -> bytes:
+    """Несколько простых листов в одном файле (v111): [(название, шапка, строки), …]."""
+    return _package([nm for nm, _h, _r in sheets], [_plain_sheet_xml(h, r) for _nm, h, r in sheets])

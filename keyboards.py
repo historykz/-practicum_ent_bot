@@ -430,6 +430,7 @@ def admin_menu_kb(lang: str, tg_id: int = None) -> InlineKeyboardMarkup:
         kb.button(text="🏠 Главное меню бота", callback_data="mmadm:menu")
         kb.button(text="🛒 Витрина", callback_data="stm:home")
         kb.button(text="🎨 Фон сайта", callback_data="sbg:home")
+        kb.button(text="🎨 Цвета кнопок", callback_data="bc:home")
 
     kb.button(text=t("btn_back", lang), callback_data="m:menu")
     kb.adjust(2)
@@ -462,6 +463,15 @@ def admin_test_actions_kb(test_id: int, lang: str, is_private: bool = False,
     kb.button(text="➕ Дописать вопросы из .txt", callback_data=f"admappend_star:{test_id}")
     kb.button(text="📤 Экспорт в .txt (со *)", callback_data=f"admexport_star:{test_id}")
     kb.button(text="📊 Результаты в Excel (по темам)", callback_data=f"rexp:t:{test_id}")
+    # v111: доступ по каналу / ссылке и вопросы картинками с водяным знаком
+    kb.button(text="🔑 Доступ: канал / ссылка (срок, попытки)", callback_data=f"ta:menu:{test_id}")
+    try:
+        import database as _db
+        _fmt = (_db.fetchone("SELECT question_format FROM tests WHERE id=?", (test_id,)) or {}).get("question_format")
+    except Exception:
+        _fmt = None
+    kb.button(text=("🖼 Вопросы картинками: ✅ вкл" if _fmt == "image" else "🖼 Вопросы картинками: выкл"),
+              callback_data=f"qfmt:{test_id}")
     kb.button(text="📤 Экспорт JSON", callback_data=f"admexport_json:{test_id}")
     kb.button(text="📋 Черновики", callback_data=f"admdrafts:{test_id}")
     if is_private:
