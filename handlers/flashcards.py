@@ -126,13 +126,15 @@ async def _render(bot: Bot, chat_id: int, sess, new: bool = False):
     has_back = idx > 0
 
     # Фото
-    photo = q.get('photo_file_id') or q.get('image_file_id')
+    from services import web_photo as _wp
+    photo = _wp.ref(q)          # v119: и картинка с сайта
     await _delete_photo(bot, sess)
     new_photo_id = None
     if photo:
         try:
-            pm = await bot.send_photo(chat_id, photo, caption="Фото к заданию",
+            pm = await bot.send_photo(chat_id, _wp.input_file(photo), caption="Фото к заданию",
                                        protect_content=PROTECT)
+            _wp.remember(photo, pm)
             new_photo_id = pm.message_id
         except Exception as e:
             log.warning("fc photo: %s", e)

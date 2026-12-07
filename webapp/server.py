@@ -597,6 +597,10 @@ def create_app() -> web.Application:
     lesson_materials_web.register_routes(app)
     storage_web.register_routes(app)
     menu_web.register_routes(app)
+    from webapp import questions_export_web as _qex      # v115: вопросы урока/раздела в ZIP и TXT
+    _qex.register_routes(app)
+    from webapp import bulk_tests_web as _bulk          # v119: импорт и экспорт тестов предметом целиком
+    _bulk.register_routes(app)
     from webapp import store as _store_web
     _store_web.register_routes(app)      # v104: витрина
     from webapp import site_bg_web as _bg_web

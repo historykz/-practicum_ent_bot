@@ -417,7 +417,7 @@ async def cmd_launch_test(message: Message, m):
     # показать всей группе материал, закрытый для посторонних.
     if test.get('category_id') and not is_bot_admin:
         from services import category_service as _cs
-        if not _cs.has_access(test['category_id'], from_user_id or 0):
+        if not _cs.test_access_ok(test, from_user_id or 0):
             await message.reply("❌ Тест не найден.")
             return
 

@@ -2058,8 +2058,11 @@ async def broadcast_test_announce(bot: Bot, titles: list,
     topics_ru = "\n".join(f"• {_esc(str(t)[:100])}" for t in titles[:10])
     when_h = _esc(when_str)
     sent = failed = 0
+    from services import broadcast_service as _bcs
     for i, u in enumerate(users, 1):
         tg = u['tg_id']
+        if _bcs.is_muted(tg):                      # v117: в списке «Кому не отправлять»
+            continue
         lang = u.get('language') or 'ru'
         if lang == 'kz':
             text = (

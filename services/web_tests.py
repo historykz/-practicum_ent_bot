@@ -109,7 +109,7 @@ def access_state(user: dict, tg_id: int, test: dict) -> str:
             return "private"
     if test.get("category_id"):
         from services import category_service
-        if not category_service.has_access(test["category_id"], tg_id):
+        if not category_service.test_access_ok(test, tg_id):
             return "category"
     if test.get("is_paid") and not utils.has_paid_access(user["id"], test_id=test["id"]):
         from services import referral_service

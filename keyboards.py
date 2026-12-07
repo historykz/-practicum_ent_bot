@@ -412,6 +412,7 @@ def admin_menu_kb(lang: str, tg_id: int = None) -> InlineKeyboardMarkup:
         kb.button(text="📅 Авто-публикация", callback_data="adm:autopub")
         kb.button(text="⚠️ Апелляции", callback_data="adm:appeals")
         kb.button(text="📂 Разделы", callback_data="adm:categories")
+        kb.button(text="📦 Импорт / экспорт тестов", callback_data="bk:home")
         kb.button(text="🎯 Контроль обучения", callback_data="adm:study")
         kb.button(text="📣 Рассылка всем", callback_data="adm:broadcast")
         kb.button(text="📊 Статистика", callback_data="adm:stats")

@@ -619,7 +619,10 @@ async def msg_broadcast(message: Message, state: FSMContext):
         return
 
     sent = failed = 0
+    from services import broadcast_service as _bcs
     for tg_id in targets:
+        if _bcs.is_muted(tg_id):          # v117: в списке «Кому не отправлять»
+            continue
         try:
             profile = await asyncio.to_thread(st.profile, tg_id)
             personal = text.replace("{name}", (profile.get("name") or "").strip() or "Привет")

@@ -1,0 +1,219 @@
+{% extends "base.html" %}
+{% block title %}Импорт и экспорт тестов — Smart ENT{% endblock %}
+{% block page_title %}Импорт и экспорт{% endblock %}
+{% block content %}
+<nav class="admin-crumbs"><a href="/admin">⚙️ Админ-панель</a><span>›</span>{% if run %}<a href="/admin/bulk">📦 Импорт и экспорт тестов</a><span>›</span><span class="crumb-current">Загрузка №{{ run.id }}</span>{% else %}<span class="crumb-current">📦 Импорт и экспорт тестов</span>{% endif %}</nav>
+{% if message %}<div class="alert alert-ok">{{ message }}</div>{% endif %}
+{% if error %}<div class="alert">{{ error }}</div>{% endif %}
+
+{% if run %}
+<h1>📦 Загрузка №{{ run.id }}</h1>
+<section class="admin-card">
+  <p><b>{{ run.file_name }}</b> · режим: {{ mode_name }}{% if not run.allow_create %} · без создания нового{% endif %}</p>
+  {% if run.status == 'preview' %}<p class="bulk-badge">🔎 Предпросмотр — в базе ещё ничего не изменено</p>
+  {% elif run.status == 'running' %}<p class="bulk-badge">⏳ Идёт импорт…</p>
+  {% elif run.status == 'done' %}<p class="bulk-badge bulk-ok">✅ Импорт выполнен</p>
+  {% elif run.status == 'rolled_back' %}<p class="bulk-badge">↩️ Импорт откатан</p>
+  {% elif run.status == 'failed' %}<p class="bulk-badge bulk-bad">⚠️ Импорт прервался: {{ report.error }}</p>
+  {% elif run.status == 'cancelled' %}<p class="bulk-badge">Отменено</p>{% endif %}
+
+  <div class="bulk-grid">
+    <div><b>{{ sum.subjects }}</b><span>предметов</span></div>
+    <div><b>{{ sum.sections }}</b><span>разделов</span></div>
+    <div><b>{{ sum.lessons }}</b><span>уроков</span></div>
+    <div><b>{{ sum.homework }}</b><span>ДЗ</span></div>
+    <div><b>{{ sum.tests }}</b><span>тестов без урока</span></div>
+    <div><b>{{ sum.questions }}</b><span>вопросов</span></div>
+  </div>
+  {% if run.status in ('preview', 'running', 'cancelled') %}
+  <table class="bulk-table">
+    <tr><th></th><th>создастся</th><th>обновится</th></tr>
+    <tr><td>Предметы</td><td>{{ sum.new.subject }}</td><td>{{ sum.upd.subject }}</td></tr>
+    <tr><td>Разделы</td><td>{{ sum.new.section }}</td><td>{{ sum.upd.section }}</td></tr>
+    <tr><td>Уроки</td><td>{{ sum.new.lesson }}</td><td>{{ sum.upd.lesson }}</td></tr>
+    <tr><td>Тесты и ДЗ</td><td>{{ sum.new.test }}</td><td>{{ sum.upd.test }}</td></tr>
+    <tr><td>Вопросы</td><td>{{ sum.created }}</td><td>{{ sum.updated }}</td></tr>
+  </table>
+  <p class="muted">Без изменений: {{ sum.same }} · пропущено: {{ sum.skipped }}{% if sum.versioned %} · новых версий вопросов (у старых есть ответы учеников — они остаются при прошлых попытках): {{ sum.versioned }}{% endif %}{% if sum.archived %} · уйдут в архив (полная замена): {{ sum.archived }}{% endif %}{% if sum.empty %} · пустых мест для ДЗ (пропущены): {{ sum.empty }}{% endif %}</p>
+  {% endif %}
+  {% if sum.places %}
+  <details class="admin-details" {% if run.status == 'preview' %}open{% endif %}><summary>📍 Куда что ляжет ({{ sum.places|length }})</summary>
+    <ul class="bulk-runs">{% for pl in sum.places %}<li><b>{{ pl.where }}</b> — {% if pl.where == 'Тесты без урока' %}{{ 'новый тест' if pl.new_test else 'тест' }}{% else %}{{ 'новое ДЗ' if pl.new_test else 'ДЗ' }}{% endif %} «{{ pl.test }}»{% if pl.new %} · +{{ pl.new }} вопр.{% endif %}{% if pl.upd %} · ✏️ {{ pl.upd }}{% endif %}{% if pl.arch %} · в архив {{ pl.arch }}{% endif %}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+  {% if n_errors %}
+  <div class="bulk-alert">⚠️ Ошибок: {{ n_errors }} в {{ sum.tests_with_errors }} тест(ах). {% if run.status == 'preview' %}Такие тесты пропускаются целиком — остальное загрузится.{% else %}Эти тесты не загружены: исправьте их в «проблемных заданиях» и загрузите отдельно.{% endif %}</div>
+  <div class="bulk-actions">
+    <a class="btn btn-small" href="/admin/bulk/run/{{ run.id }}/errors.txt">📄 Скачать отчёт об ошибках</a>
+    <a class="btn btn-small" href="/admin/bulk/run/{{ run.id }}/problems.txt">📤 Экспортировать проблемные задания</a>
+  </div>
+  <ul class="bulk-errors">{% for e in errors %}<li><b>{{ e.where }}</b>{% if e.line %} <span class="muted">(строка {{ e.line }})</span>{% endif %}: {{ e.msg }}</li>{% endfor %}
+  {% if n_errors > errors|length %}<li class="muted">… и ещё {{ n_errors - errors|length }} — в отчёте</li>{% endif %}</ul>
+  {% endif %}
+  {% if warns %}<details class="admin-details"><summary>Предупреждения ({{ warns|length }})</summary><ul>{% for w in warns %}<li>{{ w.where }}: {{ w.msg }}</li>{% endfor %}</ul></details>{% endif %}
+
+  {% if run.status == 'preview' %}
+  <div class="bulk-actions">
+    <form method="post" action="/admin/bulk/run/{{ run.id }}/apply" onsubmit="this.querySelector('button').disabled=true"><button class="btn btn-primary" type="submit">✅ Импортировать</button></form>
+    <form method="post" action="/admin/bulk/run/{{ run.id }}/cancel"><button class="btn" type="submit">❌ Отмена</button></form>
+  </div>
+  {% elif run.status == 'running' %}
+  <div class="bulk-progress"><div id="bulk-bar" style="width:{{ (100 * run.done / run.total) | int if run.total else 0 }}%"></div></div>
+  <p id="bulk-pct" class="muted">{{ run.done }} из {{ run.total }}</p>
+  <script>
+  (function () {
+    function tick() {
+      fetch('/admin/bulk/run/{{ run.id }}/status', {credentials: 'same-origin'}).then(function (r) { return r.json(); })
+        .then(function (j) {
+          if (j.total) { document.getElementById('bulk-bar').style.width = Math.round(100 * j.done / j.total) + '%';
+                         document.getElementById('bulk-pct').textContent = j.done + ' из ' + j.total; }
+          if (j.status !== 'running') { location.reload(); } else { setTimeout(tick, 1000); }
+        }).catch(function () { setTimeout(tick, 2000); });
+    }
+    setTimeout(tick, 800);
+  })();
+  </script>
+  {% elif run.status == 'done' %}
+  <table class="bulk-table">
+    <tr><th>Итог</th><th>создано</th><th>обновлено</th></tr>
+    {% for k, lab in [('subject','Предметы'),('section','Разделы'),('lesson','Уроки'),('test','Тесты и ДЗ'),('question','Вопросы')] %}
+    <tr><td>{{ lab }}</td><td>{{ report.created[k] }}</td><td>{{ report.updated[k] }}</td></tr>{% endfor %}
+  </table>
+  <p class="muted">Без изменений: {{ report.same }} · пропущено: {{ report.skipped }} · новых версий: {{ report.versioned }} · в архив: {{ report.archived }}. Бот, сайт и мини-приложение видят изменения сразу — база одна.</p>
+  {% if report.created.lesson %}<p class="muted">Новые уроки созданы закрытыми — откройте их в «🎓 Админке обучения», когда добавите конспект.</p>{% endif %}
+  <form method="post" action="/admin/bulk/run/{{ run.id }}/rollback" onsubmit="return confirm('Откатить импорт? Всё, что он изменил, вернётся как было.');"><button class="btn btn-danger" type="submit">↩️ Откатить импорт</button></form>
+  {% endif %}
+  <p><a href="/admin/bulk">← К импорту и экспорту</a></p>
+</section>
+
+{% else %}
+<h1>📦 Импорт и экспорт тестов</h1>
+<p class="muted">Весь предмет со всеми ДЗ и тестами — одним файлом. Выгрузите, отдайте ИИ на проверку или дополнение, загрузите обратно: всё встанет на свои места по меткам [id:…], без дублей и без перехода из урока в урок.</p>
+
+<section class="admin-card">
+  <h2>📤 Экспорт</h2>
+  <p class="muted">Файл — это готовый шаблон вашего предмета: все разделы и уроки с названиями и метками [id]. У уроков без ДЗ оставлено пустое место. Отдайте файл ИИ со своими тестами — он впишет вопросы под нужные уроки, а при загрузке каждое ДЗ встанет в свой урок.</p>
+  <form method="get" action="/admin/bulk" class="admin-form">
+    <label>Предмет
+      <select name="subject" onchange="this.form.submit()"><option value="">— выберите —</option>
+        {% for s in subjects %}<option value="{{ s.id }}"{% if s.id == sel %} selected{% endif %}>{{ s.title }}</option>{% endfor %}
+      </select></label>
+    {% if sections %}<label>Раздел (необязательно)
+      <select name="section" onchange="this.form.submit()"><option value="">— весь предмет —</option>
+        {% for s in sections %}<option value="{{ s.id }}"{% if s.id == sec_sel %} selected{% endif %}>{{ s.title }}</option>{% endfor %}
+      </select></label>{% endif %}
+    {% if lessons %}<label>Урок (необязательно)
+      <select name="lesson" onchange="this.form.submit()"><option value="">— весь раздел —</option>
+        {% for l in lessons %}<option value="{{ l.id }}"{% if l.id == les_sel %} selected{% endif %}>{{ l.title }}{% if not l.test_id %} (без ДЗ){% endif %}</option>{% endfor %}
+      </select></label>{% endif %}
+  </form>
+  {% set q = 'subject=' ~ (sel or '') ~ ('&section=' ~ sec_sel if sec_sel else '') ~ ('&lesson=' ~ les_sel if les_sel else '') %}
+  {% if sel %}
+  <div class="bulk-actions">
+    {% for f, lab in [('txt','⬇️ TXT (для ИИ)'),('zip','⬇️ ZIP с картинками'),('xlsx','⬇️ XLSX'),('json','⬇️ JSON')] %}
+    <a class="btn btn-small bulk-dl" href="/admin/bulk/export?{{ q }}&fmt={{ f }}" data-q="{{ q }}&fmt={{ f }}">{{ lab }}</a>{% endfor %}
+    <button type="button" class="btn btn-small bulk-tg" data-q="{{ q }}&fmt=txt">📤 TXT в Telegram</button>
+    <button type="button" class="btn btn-small bulk-tg" data-q="{{ q }}&fmt=zip">📤 ZIP в Telegram</button>
+  </div>
+  {% endif %}
+  <details class="admin-details"><summary>Выбранные тесты по номерам</summary>
+    <form method="get" action="/admin/bulk/export" class="admin-form admin-inline">
+      <input type="text" name="tests" placeholder="Номера тестов: 12, 15, 40" required>
+      <select name="fmt"><option value="txt">TXT</option><option value="zip">ZIP</option><option value="xlsx">XLSX</option><option value="json">JSON</option></select>
+      <button class="btn btn-small" type="submit">⬇️ Скачать</button>
+    </form></details>
+</section>
+
+<section class="admin-card">
+  <h2>📝 Шаблон и ИИ</h2>
+  <div class="bulk-actions">
+    <a class="btn btn-small" href="/admin/bulk/template.txt">📄 Скачать пустой шаблон</a>
+    <a class="btn btn-small" href="/admin/bulk/example.txt">📗 Скачать заполненный пример</a>
+    <button type="button" class="btn btn-small" id="copy-prompt">📋 Скопировать промпт для ИИ</button>
+    <a class="btn btn-small" href="/admin/bulk/instruction.txt">ℹ️ Инструкция по импорту</a>
+  </div>
+  <details class="admin-details"><summary>Промпт для ИИ (вместе с форматом и примером)</summary>
+    <textarea id="prompt-text" readonly rows="10" style="width:100%">{{ prompt }}</textarea></details>
+  <details class="admin-details"><summary>Правила формата</summary><pre class="bulk-pre">{{ rules }}</pre></details>
+</section>
+
+<section class="admin-card">
+  <h2>📥 Импорт</h2>
+  <form method="post" action="/admin/bulk/preview" enctype="multipart/form-data" class="admin-form">
+    <label>📂 Импортировать файл (TXT, ZIP с картинками, XLSX или JSON) <input type="file" name="file" accept=".txt,.zip,.xlsx,.json"></label>
+    <details class="admin-details"><summary>📝 Вставить текст для импорта (вместо файла)</summary>
+      <textarea name="text" rows="10" style="width:100%" placeholder="ПРЕДМЕТ: …"></textarea></details>
+    <label>Режим
+      <select name="mode">{% for k, v in modes.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label>
+    <label class="admin-checkbox"><input type="checkbox" name="allow_create" value="1" checked> разрешить создавать новые предметы, разделы и уроки</label>
+    <label class="admin-checkbox"><input type="checkbox" name="confirm_replace" value="1"> подтверждаю полную замену (для режима «Полная замена»)</label>
+    <button class="btn btn-primary" type="submit">🔎 Проверить файл</button>
+    <p class="muted">Сначала — проверка и предпросмотр: сколько создастся, обновится, ошибки. В базе ничего не меняется, пока вы не нажмёте «Импортировать».</p>
+  </form>
+</section>
+
+{% if runs %}
+<section class="admin-card">
+  <h2>🕘 Последние загрузки</h2>
+  <ul class="bulk-runs">{% for r in runs %}
+    <li><a href="/admin/bulk/run/{{ r.id }}">№{{ r.id }} · {{ r.file_name }}</a> <span class="muted">· {{ r.created_at }} · {{ {'preview':'предпросмотр','running':'идёт','done':'выполнен','rolled_back':'откатан','failed':'ошибка','cancelled':'отменён'}.get(r.status, r.status) }}{% if r.sum.questions %} · вопросов {{ r.sum.questions }}{% endif %}</span></li>{% endfor %}</ul>
+</section>
+{% endif %}
+<script>
+(function () {
+  var tg = window.Telegram && window.Telegram.WebApp;
+  var plat = ""; try { plat = (tg && tg.platform) || ""; } catch (_) {}
+  var inside = !!(tg && (tg.initData || (plat && plat !== "unknown")));
+  var cp = document.getElementById('copy-prompt');
+  if (cp) cp.addEventListener('click', function () {
+    var t = document.getElementById('prompt-text').value;
+    (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () {
+      cp.textContent = '✅ Скопировано';
+    }).catch(function () {
+      var ta = document.getElementById('prompt-text'); ta.closest('details').open = true; ta.select();
+      try { document.execCommand('copy'); cp.textContent = '✅ Скопировано'; } catch (_) { cp.textContent = 'Выделено — скопируйте'; }
+    });
+  });
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('.bulk-dl');
+    if (a && inside) {
+      e.preventDefault();
+      fetch('/admin/bulk/export-link?' + a.dataset.q, {credentials: 'same-origin'}).then(function (r) { return r.json(); })
+        .then(function (j) { try { tg.downloadFile({url: j.url, file_name: j.file_name}); } catch (_) { location.href = j.url; } })
+        .catch(function () { location.href = a.href; });
+      return;
+    }
+    var b = e.target.closest && e.target.closest('.bulk-tg');
+    if (!b || b.disabled) return;
+    var old = b.textContent; b.disabled = true; b.textContent = '⏳ Готовлю…';
+    var fd = new FormData(); b.dataset.q.split('&').forEach(function (kv) { var p = kv.split('='); if (p[0]) fd.append(p[0], decodeURIComponent(p[1] || '')); });
+    fetch('/admin/bulk/export-send', {method: 'POST', body: fd, credentials: 'same-origin'}).then(function (r) { return r.json(); })
+      .then(function (j) { b.textContent = j.ok ? '✅ Пришло в Telegram' : ('⚠️ ' + (j.error || 'Не получилось')); })
+      .catch(function () { b.textContent = '⚠️ Нет связи'; })
+      .then(function () { setTimeout(function () { b.textContent = old; b.disabled = false; }, 5000); });
+  });
+})();
+</script>
+{% endif %}
+<style>
+.bulk-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.bulk-actions form { display: inline; }
+.bulk-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 10px 0; }
+.bulk-grid div { background: var(--card-alt, rgba(0,0,0,.04)); border-radius: 10px; padding: 8px; text-align: center; }
+.bulk-grid b { display: block; font-size: 1.3em; }
+.bulk-grid span { font-size: .85em; color: var(--muted, #667); }
+.bulk-table { width: 100%; border-collapse: collapse; margin: 8px 0; table-layout: fixed; }
+.bulk-table th, .bulk-table td { padding: 4px 6px; border-bottom: 1px solid rgba(0,0,0,.08); text-align: left; overflow-wrap: anywhere; }
+.bulk-table th { font-size: .85em; font-weight: 600; color: var(--muted, #667); }
+.bulk-table td:first-child, .bulk-table th:first-child { width: 40%; }
+.bulk-alert { background: #fdecec; color: #7a1c1c; border: 1px solid #f2b8b8; border-radius: 12px; padding: 10px 12px; margin: 10px 0; }
+.admin-card select, .admin-card input[type=file], .admin-card textarea { max-width: 100%; box-sizing: border-box; }
+.bulk-errors { max-height: 360px; overflow: auto; padding-left: 18px; overflow-wrap: anywhere; }
+.bulk-badge { display: inline-block; padding: 4px 10px; border-radius: 999px; background: rgba(0,0,0,.05); }
+.bulk-ok { background: #e6f6ec; } .bulk-bad { background: #fdeaea; }
+.bulk-progress { height: 12px; background: rgba(0,0,0,.07); border-radius: 6px; overflow: hidden; }
+.bulk-progress div { height: 100%; background: #3b82f6; transition: width .4s; }
+.bulk-pre { white-space: pre-wrap; font-size: .9em; }
+.bulk-runs { padding-left: 18px; overflow-wrap: anywhere; }
+</style>
+{% endblock %}

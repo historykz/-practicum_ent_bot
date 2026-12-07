@@ -156,7 +156,10 @@ async def _broadcast_new_test(bot: Bot, test: dict, targets: list,
     pass_url = f"https://t.me/{bot_un}?start=test_{test['id']}"
 
     sent = 0
+    from services import broadcast_service as _bcs
     for u in targets:
+        if _bcs.is_muted(u.get('tg_id')):          # v117: в списке «Кому не отправлять»
+            continue
         lang = u.get('language') or 'ru'
         if is_paid:
             price_parts = []

@@ -3768,6 +3768,7 @@ def init_db() -> None:
         # без правок в каждом обработчике. Создаются последними, после всех ALTER.
         try:
             _create_copy_triggers(cur)
+            _create_lesson_category_triggers(cur)
             _create_reward_triggers(cur)
         except Exception as e:
             logger.error("триггеры отметки изменений копий: %s", e)
@@ -3885,6 +3886,19 @@ def _reward_backfill() -> None:
         logger.error("services/reward_service.py нет на сервере — замените папку проекта целиком.")
     except Exception:
         logger.exception("учёт наград v74")
+
+
+def _create_lesson_category_triggers(cur) -> None:
+    """v118: тест, прикреплённый к уроку на сайте, сам попадает в раздел бота его предмета
+    (subjects.bot_category_id), а не в «📭 Без раздела». Уже разложенный тест не трогаем."""
+    pick = ("(SELECT s.bot_category_id FROM sections sec JOIN subjects s ON s.id=sec.subject_id "
+            "JOIN test_categories c ON c.id=s.bot_category_id WHERE sec.id=NEW.section_id)")
+    for name, event in (("trg_lesson_test_cat_ins", "AFTER INSERT ON lessons"),
+                        ("trg_lesson_test_cat_upd", "AFTER UPDATE OF test_id ON lessons")):
+        cur.execute(f"DROP TRIGGER IF EXISTS {name}")
+        cur.execute(f"CREATE TRIGGER {name} {event} WHEN NEW.test_id IS NOT NULL BEGIN "
+                    f"UPDATE tests SET category_id={pick} WHERE id=NEW.test_id AND category_id IS NULL "
+                    f"AND {pick} IS NOT NULL; END")
 
 
 def _create_copy_triggers(cur) -> None:

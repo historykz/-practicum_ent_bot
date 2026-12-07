@@ -2697,9 +2697,10 @@ def _ensure_bot_category_sync(subject_id: int, title: str, created_by: int) -> i
     if exist:
         cat_id = exist["id"]
     else:
+        # v118: новый раздел предмета — закрытый: в каталоге бота его видят админы и те, кому выдан доступ
         db.execute(
-            "INSERT INTO test_categories (name, created_by, sort_order) VALUES (?,?,"
-            "COALESCE((SELECT MAX(sort_order)+1 FROM test_categories),0))",
+            "INSERT INTO test_categories (name, created_by, sort_order, is_private) VALUES (?,?,"
+            "COALESCE((SELECT MAX(sort_order)+1 FROM test_categories),0), 1)",
             (_free_category_name(title), created_by or None))
         cat_id = db.fetchone("SELECT last_insert_rowid() AS id")["id"]
     db.execute("UPDATE subjects SET bot_category_id=? WHERE id=?", (cat_id, subject_id))
