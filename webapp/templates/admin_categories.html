@@ -6,6 +6,72 @@
 <h1>📂 Разделы каталога</h1>
 {% if message %}<div class="alert alert-ok">{{ message }}</div>{% endif %}
 {% if error %}<div class="alert">{{ error }}</div>{% endif %}
+<section class="admin-card sort-card">
+  <h2>🗂 Навести порядок</h2>
+  {% if last %}<form method="post" action="/admin/categories/undo" style="margin-bottom:10px"><button class="btn btn-small" type="submit">↩️ Отменить последнее ({{ last.n }} тест.)</button></form>{% endif %}
+
+  {% if hints %}
+  <h3>Похоже, это одно и то же</h3>
+  {% for g in hints %}
+  <form method="post" action="/admin/categories/merge" class="admin-form sort-hint">
+    {% for c in g %}<input type="hidden" name="src" value="{{ c.id }}">{% endfor %}
+    <span>{% for c in g %}«{{ c.name }}» ({{ c.n }}){% if not loop.last %} + {% endif %}{% endfor %}</span>
+    <select name="target">{% for c in g %}<option value="c:{{ c.id }}">собрать в «{{ c.name }}»</option>{% endfor %}</select>
+    <label class="admin-checkbox"><input type="checkbox" name="trash_empty" value="1"> пустые — в корзину</label>
+    <button class="btn btn-small btn-primary" type="submit">Объединить</button>
+  </form>
+  {% endfor %}
+  {% endif %}
+
+  <details class="admin-details"{% if not sugg %} open{% endif %}>
+    <summary>🔗 Объединить разделы (например «ДЗ История Казахстана», «Видеоурок», «ДЗ» → в один)</summary>
+    <form method="post" action="/admin/categories/merge" class="admin-form">
+      <div class="sort-checks">
+        {% for c in all_cats %}<label class="admin-checkbox"><input type="checkbox" name="src" value="{{ c.id }}"> {{ c.emoji or '📚' }} {{ c.name }} <span class="muted">({{ c.n }})</span></label>{% endfor %}
+      </div>
+      <label>Куда собрать:
+        <select name="target" onchange="this.form.new_name.style.display=this.value==='new'?'':'none'">
+          {% for c in all_cats %}<option value="c:{{ c.id }}">{{ c.emoji or '📚' }} {{ c.name }}</option>{% endfor %}
+          <option value="new">➕ новый раздел…</option>
+        </select></label>
+      <input type="text" name="new_name" placeholder="Название нового раздела" maxlength="100" style="display:none">
+      <label class="admin-checkbox"><input type="checkbox" name="trash_empty" value="1"> опустевшие разделы — в корзину (48 ч можно вернуть)</label>
+      <button class="btn btn-primary" type="submit">Объединить</button>
+    </form>
+  </details>
+
+  <h3>📭 Тесты без раздела: {{ sugg|length }}</h3>
+  {% if sugg %}
+  <p class="muted">Бот предложил раздел каждому тесту. Проверьте и поправьте, где нужно, потом «Разложить».</p>
+  <form method="post" action="/admin/categories/sort" class="admin-form">
+    <div class="sort-table">
+    {% for s in sugg %}
+      <div class="sort-row{% if not s.value or s.unsure %} sort-unknown{% endif %}">
+        <div class="sort-title">{% if s.test.is_private %}🔐 {% elif s.test.is_paid %}💎 {% endif %}{{ s.test.title }} <span class="muted">· {{ s.test.questions }} вопр. · #{{ s.test.id }}</span><br><span class="muted">{{ s.reason }}</span></div>
+        <select name="t_{{ s.test.id }}">
+          <option value="">— оставить без раздела —</option>
+          {% if s.value.startswith('n:') %}<option value="{{ s.value }}" selected>{{ s.label }}</option>{% endif %}
+          {% for c in all_cats %}<option value="c:{{ c.id }}"{% if s.value == 'c:' ~ c.id %} selected{% endif %}>{{ c.emoji or '📚' }} {{ c.name }}</option>{% endfor %}
+        </select>
+      </div>
+    {% endfor %}
+    </div>
+    <button class="btn btn-primary" type="submit">🗂 Разложить по разделам</button>
+  </form>
+  {% else %}<p class="muted">Все тесты уже в разделах. 👍</p>{% endif %}
+</section>
+<style>
+.sort-card h2 { margin-top: 0; }
+.sort-hint { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
+.sort-checks { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 10px; }
+.sort-table { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 12px; }
+.sort-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between;
+            padding: 8px; border-radius: 10px; background: var(--card-alt, rgba(0,0,0,.03)); }
+.sort-row.sort-unknown { outline: 1px dashed #e0a800; }
+.sort-title { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.sort-row select { max-width: 100%; flex: 1 1 180px; }
+</style>
+
 <section class="admin-card"><form method="post" action="/admin/categories/action" class="admin-form admin-inline"><input type="hidden" name="action" value="create"><input type="text" name="emoji" placeholder="Значок" maxlength="8" style="max-width:90px;"><input type="text" name="name" required placeholder="Название раздела" maxlength="100"><button class="btn btn-primary" type="submit">Создать</button></form></section>
 {% for c in cats %}
 <section class="admin-card"><form method="post" action="/admin/categories/action" class="admin-form admin-inline"><input type="hidden" name="action" value="save"><input type="hidden" name="id" value="{{ c.id }}"><input type="text" name="emoji" value="{{ c.emoji or '' }}" maxlength="8" style="max-width:90px;"><input type="text" name="name" value="{{ c.name }}" required maxlength="100"><button class="btn" type="submit">Сохранить</button></form>

@@ -97,6 +97,10 @@ async def send_reminder(bot: Bot, tg_id: int, campaign: dict) -> str:
         return reason
 
     # 9) никто другой не отправляет это же сообщение прямо сейчас
+    from services import broadcast_service as _bcs
+    if _bcs.is_muted(tg_id):              # v117: в списке «Кому не отправлять» — не шлём, проверим через сутки
+        await asyncio.to_thread(rs.mark_deferred, tg_id, campaign["id"], "muted", 86400)
+        return "muted"
     if not await asyncio.to_thread(rs.claim, tg_id, campaign["id"]):
         return "claimed_by_other"
 

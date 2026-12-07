@@ -389,7 +389,7 @@ async def show_test_card(bot: Bot, chat_id: int, user_tg_id: int, test_id: int, 
     # бы через inline-поиск и прямую ссылку в обход самого каталога.
     if test.get('category_id'):
         from services import category_service as _cs
-        if not _cs.has_access(test['category_id'], user_tg_id):
+        if not _cs.test_access_ok(test, user_tg_id):
             await bot.send_message(
                 chat_id, t("test_not_found", lang),
                 reply_markup=back_kb(lang, "m:tests"))
@@ -537,7 +537,7 @@ async def cb_run_test(call: CallbackQuery, state: FSMContext, user: dict):
     # запустить тест в обход карточки, если её как-то обошли.
     if test.get('category_id'):
         from services import category_service as _cs
-        if not _cs.has_access(test['category_id'], call.from_user.id):
+        if not _cs.test_access_ok(test, call.from_user.id):
             await call.answer(t("test_not_found", lang), show_alert=True)
             return
 

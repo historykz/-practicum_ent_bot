@@ -197,6 +197,9 @@ def _prepare_send(tg_id: int):
 
 async def send_one(bot, tg_id: int) -> bool:
     """Разобраться с одним учеником: надо ли писать и что именно."""
+    from services import broadcast_service as _bcs
+    if _bcs.is_muted(tg_id):              # v117: в списке «Кому не отправлять»
+        return False
     plan = await asyncio.to_thread(_prepare_send, tg_id)
     if not plan:
         return False
@@ -277,6 +280,9 @@ async def praise_returned(bot, tg_id: int) -> bool:
     «вот, другое дело» могло прилететь в три часа ночи или через 10 минут
     после только что отправленного строгого предупреждения.
     """
+    from services import broadcast_service as _bcs
+    if _bcs.is_muted(tg_id):              # v117: в списке «Кому не отправлять»
+        return False
     text = await asyncio.to_thread(_prepare_praise, tg_id)
     if not text:
         return False

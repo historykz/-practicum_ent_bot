@@ -986,9 +986,10 @@ async def send_mistakes(bot, attempt_id: int, tg_id: int, claimed: bool = False)
         n_bad += 1
         try:
             if fmt == "image":
-                if q.get("photo_file_id") or q.get("image_file_id"):
+                from services import web_photo as _wp
+                if _wp.ref(q):
                     from services import watermark_service as _wm
-                    raw = await _wm.download_photo(bot, q.get("photo_file_id") or q.get("image_file_id"))
+                    raw = await _wm.download_photo(bot, _wp.ref(q))
                     pm = await bot.send_photo(tg_id, BufferedInputFile(await qi.watermark_photo_async(
                         raw, a["username"] or "", tg_id, wm_name), "c.jpg"), protect_content=True)
                     sent.append(pm.message_id)

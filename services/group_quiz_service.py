@@ -636,10 +636,12 @@ async def _send_question(bot: Bot, gq_id: int):
         return
 
     # Фото вопроса (если есть) — перед Quiz Poll
-    _gphoto = question.get('photo_file_id') or question.get('image_file_id')
+    from services import web_photo as _wp
+    _gphoto = _wp.ref(question)          # v119: и картинка с сайта
     if _gphoto:
         try:
-            await _tg(bot.send_photo, chat_id=gq['chat_id'], photo=_gphoto)
+            _pm = await _tg(bot.send_photo, chat_id=gq['chat_id'], photo=_wp.input_file(_gphoto))
+            _wp.remember(_gphoto, _pm)
         except Exception:
             pass
     else:
@@ -1384,10 +1386,13 @@ async def _send_image_question(bot: Bot, gq: dict, qids: list, idx: int, questio
     key = None
     try:
         with tg_flow.priority(tg_flow.HIGH):
-            photo = question.get('photo_file_id') or question.get('image_file_id')
+            from services import web_photo as _wp
+            photo = _wp.ref(question)          # v119: и картинка с сайта
             if photo:
                 try:
-                    pm = await _tg(bot.send_photo, chat_id=chat_id, photo=photo, protect_content=True)
+                    pm = await _tg(bot.send_photo, chat_id=chat_id, photo=_wp.input_file(photo),
+                                   protect_content=True)
+                    _wp.remember(photo, pm)
                     sent.append(pm.message_id)
                 except TelegramBadRequest as e:
                     logger.warning("тест #%s: картинка-контекст не ушла: %s", gq_id, e)

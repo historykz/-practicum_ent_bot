@@ -991,3 +991,22 @@ async def _notify_admin(bot, bid: int) -> None:
                                                    callback_data=f"bc:st:{bid}")]]))
     except Exception as e:
         log.debug("уведомление о рассылке №%s: %s", bid, e)
+
+
+# v117: «Кому не отправлять» — для ЛЮБОЙ массовой отправки (анонсы тестов, рассылка отстающим, анонс
+# тестирования в чате), а не только «Рассылки всем». Список читается раз в 30 секунд.
+_muted_cache = {"at": 0.0, "ids": set()}
+
+
+def is_muted(tg_id) -> bool:
+    import time as _t
+    if _t.time() - _muted_cache["at"] > 30:
+        try:
+            _muted_cache["ids"] = excluded_tg_ids()
+        except Exception as e:
+            log.warning("список «не отправлять»: %s", e)
+        _muted_cache["at"] = _t.time()
+    try:
+        return int(tg_id) in _muted_cache["ids"]
+    except (TypeError, ValueError):
+        return False

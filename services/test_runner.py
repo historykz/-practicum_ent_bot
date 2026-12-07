@@ -569,26 +569,25 @@ async def _send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> Non
     controls = question_controls_kb(attempt_id, qid, lang, allow_pause=not attempt.get("access_id"))
     # v113: конкурс (доступ по каналу/ссылке) текстом — вопрос, номер и кнопки в одном опросе:
     # 1 сообщение на вопрос вместо 2 (Telegram пропускает ~30 сообщений в секунду на всех)
-    photo_any = q.get("photo_file_id") or q.get("image_file_id")
-    compact = bool(attempt.get("access_id")) and not img_mode and not extra_text and not photo_any
+    from services import web_photo as _wp
+    photo_any = _wp.ref(q)          # v119: и картинка, загруженная на сайте (импорт, ZIP урока)
+    # v116: так — для ВСЕХ тестов в личке, не только конкурса: при 250+ учениках каждое лишнее сообщение
+    # стоит секунд ожидания (Telegram пропускает ~30 сообщений в секунду на всех).
+    # Без картинки и длинного текста — вопрос, номер и кнопки в одном опросе; с картинкой — номер и кнопки
+    # подписью к картинке; с длинным текстом — к этому тексту. Отдельного «Вопрос N/M» больше нет.
+    compact = not img_mode and not extra_text and not photo_any
     if compact:
         prefix = f"{n}/{total}. "
         if len(prefix) + len(poll_q) <= POLL_QUESTION_LIMIT:
             poll_q = prefix + poll_q
     poll_kb = controls if compact else None
     try:
-        if not img_mode and not compact:
-            m = await bot.send_message(
-                chat_id=chat_id, text=header, parse_mode="HTML",
-                reply_markup=controls,
-                protect_content=PROTECT_CONTENT)
-            sent_ids.append(m.message_id)
         # v113: в режиме картинок заголовок «Вопрос N/M · время» и кнопки «Апелляция / Стоп» — подписью
         # к самой картинке вопроса: на вопрос 2 сообщения вместо 3 (Telegram пропускает ~30 в секунду)
 
         # Картинка: прикреплённая (с водяным знаком для защищённых тестов)
         # или авто-рендер формул
-        photo = q.get("photo_file_id") or q.get("image_file_id")
+        photo = photo_any
         if photo and img_mode:
             # Картинка-контекст (из ZIP) — первой, с тем же плотным знаком
             from aiogram.types import BufferedInputFile as _BIF
@@ -601,31 +600,33 @@ async def _send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> Non
                 pm = await bot.send_photo(chat_id=chat_id, photo=_BIF(marked, filename="c.jpg"), protect_content=True)
             except Exception as e:
                 logger.warning("картинка вопроса %s со знаком: %s", qid, e)
-                pm = await bot.send_photo(chat_id=chat_id, photo=photo, protect_content=True)
+                pm = await bot.send_photo(chat_id=chat_id, photo=_wp.input_file(photo), protect_content=True)
             sent_ids.append(pm.message_id)
         elif photo:
+            # v116: номер вопроса, время и кнопки — подписью к картинке (одно сообщение вместо двух).
+            # Защищённый тест: знак рисуется в отдельном потоке (раньше — прямо в цикле бота, и при 250+
+            # учениках бот «замирал»), оригинал из Telegram качается один раз на всех.
             pm = None
             if protected:
                 try:
+                    from aiogram.types import BufferedInputFile as _BIF
                     from services import watermark_service as _wm
-                    u_w = db.fetchone(
-                        "SELECT tg_id, username FROM users WHERE id=?",
-                        (attempt["user_id"],))
-                    pm = await _wm.send_watermarked_photo(
-                        bot, chat_id, photo,
-                        (u_w.get("username") if u_w else "") or "",
-                        (u_w.get("tg_id") if u_w else 0) or 0,
-                        protect=PROTECT_CONTENT)
-                except Exception:
+                    u_w2 = db.fetchone("SELECT tg_id, username FROM users WHERE id=?", (attempt["user_id"],)) or {}
+                    marked = await _wm.watermarked_bytes(bot, photo, u_w2.get("username") or "",
+                                                         u_w2.get("tg_id") or 0)
+                    pm = await bot.send_photo(chat_id=chat_id, photo=_BIF(marked, filename="q.jpg"),
+                                              caption=header, parse_mode="HTML", reply_markup=controls,
+                                              protect_content=PROTECT_CONTENT)
+                except TelegramForbiddenError:
+                    raise
+                except Exception as e:          # не вышло со знаком — отправим оригинал, тест не встанет
+                    logger.warning("картинка вопроса %s со знаком: %s", qid, e)
                     pm = None
             if pm is None:
-                try:
-                    pm = await bot.send_photo(chat_id=chat_id, photo=photo,
-                                              protect_content=PROTECT_CONTENT)
-                except Exception:
-                    pm = None
-            if pm is not None:
-                sent_ids.append(pm.message_id)
+                pm = await bot.send_photo(chat_id=chat_id, photo=_wp.input_file(photo), caption=header,
+                                          parse_mode="HTML", reply_markup=controls, protect_content=PROTECT_CONTENT)
+                _wp.remember(photo, pm)
+            sent_ids.append(pm.message_id)
         elif not img_mode:
             await _maybe_render_math(bot, chat_id, q.get("text") or "")
 
@@ -640,8 +641,11 @@ async def _send_current_question(bot: Bot, attempt_id: int, chat_id: int) -> Non
             sent_ids.append(m.message_id)
 
         if extra_text:
-            m = await bot.send_message(chat_id=chat_id, text=extra_text,
-                                       parse_mode="HTML",
+            # v116: если картинки нет — номер, время и кнопки идут с этим текстом
+            head_here = not photo and not img_mode
+            m = await bot.send_message(chat_id=chat_id,
+                                       text=(header + "\n\n" + extra_text) if head_here else extra_text,
+                                       parse_mode="HTML", reply_markup=controls if head_here else None,
                                        protect_content=PROTECT_CONTENT)
             sent_ids.append(m.message_id)
 

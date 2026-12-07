@@ -509,6 +509,7 @@
           onsubmit="return confirm('Переместить предмет «{{ s.title }}» в корзину? Вы сможете восстановить его в течение 48 часов.');">
       <button type="submit" class="btn-small btn-danger">Удалить предмет</button>
     </form>
+    <a class="btn-small" href="/admin/bulk?subject={{ s.id }}">📦 Импорт / экспорт всего предмета</a>
     <details class="admin-details">
       <summary>📄 Копировать предмет</summary>
       <p class="muted">Создаст независимую копию со всем содержимым: разделы, уроки, конспекты, видео,
@@ -805,6 +806,18 @@
         </form>
         <p class="muted">Копия раздела независима: её уроки, конспекты и тесты можно менять отдельно от оригинала.</p>
       </details>
+      <a class="btn-small" href="/admin/bulk?subject={{ s.id }}&section={{ sec.id }}">📦 Импорт / экспорт раздела</a>
+      <details class="admin-details admin-copy-details q-export">
+        <summary>📥 Вопросы раздела: ZIP / TXT</summary>
+        <div class="q-export-row">
+          <a class="btn-small q-dl" href="/admin/learn/sections/{{ sec.id }}/questions.zip" data-scope="section" data-id="{{ sec.id }}" data-fmt="zip">⬇️ ZIP с картинками</a>
+          <a class="btn-small q-dl" href="/admin/learn/sections/{{ sec.id }}/questions.txt" data-scope="section" data-id="{{ sec.id }}" data-fmt="txt">⬇️ TXT</a>
+          <button type="button" class="btn-small q-tg" data-scope="section" data-id="{{ sec.id }}" data-fmt="zip">📤 ZIP в Telegram</button>
+          <button type="button" class="btn-small q-tg" data-scope="section" data-id="{{ sec.id }}" data-fmt="txt">📤 TXT в Telegram</button>
+        </div>
+        <p class="muted">ZIP: папка на каждый урок — questions.txt и картинки, урок можно загрузить обратно через импорт ZIP.
+          TXT: все вопросы раздела одним файлом, правильный ответ отмечен *.</p>
+      </details>
       <form method="post" action="/admin/learn/sections/{{ sec.id }}/delete" style="display:inline"
             onsubmit="return confirm('Переместить раздел «{{ sec.title }}» в корзину? Вы сможете восстановить его в течение 48 часов.');">
         <input type="hidden" name="next" value="/admin/learn?subject={{ s.id }}">
@@ -908,6 +921,17 @@
         <span class="copy-badge" title="Старый ярлык на «{{ lesson.orig_title }}» — станет независимой копией">🔗 ярлык</span>
         {% elif lesson.copy_info %}
         <span class="copy-badge" title="Копия урока «{{ lesson.copy_info.src_title or 'удалён' }}»{% if lesson.copy_info.src_subject %} из «{{ lesson.copy_info.src_subject }}»{% endif %}">📄 копия{% if lesson.copy_info.modified %} · изменена{% endif %}</span>
+        {% endif %}
+        {% if lesson.test_id or lesson.original_id %}
+        <details class="admin-details admin-copy-details q-export">
+          <summary>📥 Вопросы</summary>
+          <div class="q-export-row">
+            <a class="btn-small q-dl" href="/admin/learn/lessons/{{ lesson.id }}/questions.zip" data-scope="lesson" data-id="{{ lesson.id }}" data-fmt="zip">⬇️ ZIP</a>
+            <a class="btn-small q-dl" href="/admin/learn/lessons/{{ lesson.id }}/questions.txt" data-scope="lesson" data-id="{{ lesson.id }}" data-fmt="txt">⬇️ TXT</a>
+            <button type="button" class="btn-small q-tg" data-scope="lesson" data-id="{{ lesson.id }}" data-fmt="zip">📤 ZIP в Telegram</button>
+            <button type="button" class="btn-small q-tg" data-scope="lesson" data-id="{{ lesson.id }}" data-fmt="txt">📤 TXT в Telegram</button>
+          </div>
+        </details>
         {% endif %}
         <details class="admin-details admin-copy-details">
           <summary>📄 Копировать</summary>
@@ -1092,6 +1116,47 @@ function saveOrder(list) {
   document.addEventListener('visibilitychange', function () { if (!document.hidden) refreshAll(); });
   window.addEventListener('focus', refreshAll);
   window.addEventListener('pageshow', function (e) { if (e.persisted) refreshAll(); });
+})();
+</script>
+
+<style>
+.q-export-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.q-export-row .btn-small { white-space: nowrap; }
+</style>
+<script>
+/* v115: выгрузка вопросов. В мини-приложении Telegram обычная ссылка на файл открывается не везде —
+   там скачивает сам Telegram (downloadFile) по ссылке на 15 минут; «📤 в Telegram» — файл приходит от бота. */
+(function () {
+  var tg = window.Telegram && window.Telegram.WebApp;
+  var plat = ""; try { plat = (tg && tg.platform) || ""; } catch (_) {}
+  var inside = !!(tg && (tg.initData || (plat && plat !== "unknown")));
+  function q(o) { return 'scope=' + encodeURIComponent(o.scope) + '&id=' + encodeURIComponent(o.id) +
+                         '&fmt=' + encodeURIComponent(o.fmt); }
+  document.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('.q-dl');
+    if (a && inside) {
+      e.preventDefault();
+      fetch('/admin/learn/export/link?' + q(a.dataset), {credentials: 'same-origin'})
+        .then(function (r) { return r.json(); })
+        .then(function (j) {
+          try { tg.downloadFile({url: j.url, file_name: j.file_name}); }
+          catch (err) { window.location.href = j.url; }
+        })
+        .catch(function () { window.location.href = a.href; });
+      return;
+    }
+    var b = e.target.closest && e.target.closest('.q-tg');
+    if (!b || b.disabled) return;
+    var old = b.textContent;
+    b.disabled = true; b.textContent = '⏳ Готовлю…';
+    var fd = new FormData();
+    fd.append('scope', b.dataset.scope); fd.append('id', b.dataset.id); fd.append('fmt', b.dataset.fmt);
+    fetch('/admin/learn/export/send', {method: 'POST', body: fd, credentials: 'same-origin'})
+      .then(function (r) { return r.json(); })
+      .then(function (j) { b.textContent = j.ok ? '✅ Пришло в Telegram' : ('⚠️ ' + (j.error || 'Не получилось')); })
+      .catch(function () { b.textContent = '⚠️ Нет связи'; })
+      .then(function () { setTimeout(function () { b.textContent = old; b.disabled = false; }, 5000); });
+  });
 })();
 </script>
 

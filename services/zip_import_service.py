@@ -47,9 +47,19 @@ def parse_zip(zip_bytes: bytes) -> tuple:
     except Exception as e:
         return [], {}, [f"Не открыть ZIP: {e}"]
 
-    for name in zf.namelist():
+    # v115: в архиве может быть несколько .txt (выгрузка с сайта кладёт ещё инструкцию и «Другие вопросы»).
+    # Если есть questions.txt — вопросы берём из него; иначе, как раньше, из .txt в архиве.
+    names = zf.namelist()
+    txts = [n for n in names if n.lower().endswith('.txt') and not n.startswith('__MACOSX')]
+    main_txt = next((n for n in txts if os.path.basename(n).lower() == 'questions.txt'), None)
+    if main_txt is None:
+        rest = [n for n in txts if not os.path.basename(n).startswith(('Как загрузить', 'Другие вопросы'))]
+        main_txt = rest[-1] if rest else (txts[-1] if txts else None)
+    for name in names:
         low = name.lower()
         if low.endswith('.txt'):
+            if name != main_txt:
+                continue
             try:
                 txt_content = zf.read(name).decode('utf-8', errors='ignore')
             except Exception as e:

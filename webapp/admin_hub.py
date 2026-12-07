@@ -420,9 +420,62 @@ def _cats_sync() -> list:
         "FROM test_categories c ORDER BY c.sort_order, c.id")]
 
 
+def _sort_ctx_sync() -> dict:
+    """v118: «🗂 Навести порядок» — предложения по тестам без раздела, похожие разделы, последнее действие."""
+    from services import test_sorting as ts
+    ts.ensure_schema()
+    return {"sugg": ts.suggest(), "hints": ts.merge_hints(), "last": ts.last_batch(), "all_cats": ts.categories()}
+
+
 async def categories_page(request: web.Request) -> web.Response:
     await learning._require_owner(request)
-    return await _render(request, "admin_categories.html", {"cats": await asyncio.to_thread(_cats_sync)})
+    ctx = {"cats": await asyncio.to_thread(_cats_sync)}
+    ctx.update(await asyncio.to_thread(_sort_ctx_sync))
+    return await _render(request, "admin_categories.html", ctx)
+
+
+async def categories_sort(request: web.Request) -> web.Response:
+    actor = await learning._require_owner(request)
+    post = await request.post()
+    from services import test_sorting as ts
+    pairs = [(int(k[2:]), str(v)) for k, v in post.items() if k.startswith("t_") and k[2:].isdigit()]
+    res = await asyncio.to_thread(ts.apply, actor, pairs)
+    msg = f"Разложено тестов: {res['moved']}."
+    if res["created"]:
+        msg += " Новые разделы: " + ", ".join(f"«{n}»" for n in res["created"]) + "."
+    if res["skipped"]:
+        msg += f" Без раздела осталось: {res['skipped']} (для них не выбран раздел)."
+    raise _go("/admin/categories", message=msg)
+
+
+async def categories_merge(request: web.Request) -> web.Response:
+    actor = await learning._require_owner(request)
+    post = await request.post()
+    from services import test_sorting as ts
+    sources = [int(v) for v in post.getall("src", []) if str(v).isdigit()]
+    target = str(post.get("target") or "")
+    if target == "new":
+        target = "n:" + str(post.get("new_name") or "").strip()
+    res = await asyncio.to_thread(ts.merge, actor, sources, target, post.get("trash_empty") == "1")
+    if res.get("error"):
+        raise _go("/admin/categories", error=res["error"])
+    msg = f"Объединено: перенесено тестов {res['moved']}."
+    if res.get("trashed"):
+        msg += " Пустые разделы в корзине: " + ", ".join(f"«{n}»" for n in res["trashed"]) + "."
+    raise _go("/admin/categories", message=msg)
+
+
+async def categories_undo(request: web.Request) -> web.Response:
+    actor = await learning._require_owner(request)
+    from services import test_sorting as ts
+    res = await asyncio.to_thread(ts.undo_last, actor)
+    msg = f"Отменено: тестов возвращено на прежнее место — {res['restored']}."
+    if res["kept"]:
+        msg += f" {res['kept']} уже перенесли вручную — их не трогал."
+    if res.get("missing"):
+        msg += (f" {res['missing']} не вернул: их прежний раздел в корзине. Восстановите раздел в «🗑 Корзине» "
+                f"и нажмите «↩️ Отменить последнее» ещё раз.")
+    raise _go("/admin/categories", message=msg)
 
 
 def _cat_action_sync(actor: int, post) -> str:
@@ -710,6 +763,9 @@ def register_routes(app: web.Application) -> None:
     r.add_post("/admin/admins/action", admins_action)
     r.add_get("/admin/categories", categories_page)
     r.add_post("/admin/categories/action", categories_action)
+    r.add_post("/admin/categories/sort", categories_sort)          # v118: разложить тесты без раздела
+    r.add_post("/admin/categories/merge", categories_merge)        # v118: объединить разделы
+    r.add_post("/admin/categories/undo", categories_undo)          # v118: отменить последнее
     r.add_get("/admin/all-tests", all_tests_page)
     r.add_post("/admin/all-tests/{test_id:\\d+}/delete", all_tests_delete)
     r.add_get("/admin/stats", stats_page)

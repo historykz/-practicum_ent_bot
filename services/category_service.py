@@ -74,6 +74,23 @@ def has_access(cat_id: int, tg_id: int) -> bool:
     return row is not None
 
 
+def is_lesson_test(test_id) -> bool:
+    try:
+        return db.fetchone("SELECT 1 AS x FROM lessons WHERE test_id=? LIMIT 1", (int(test_id),)) is not None
+    except Exception:
+        return False
+
+
+def test_access_ok(test: dict, tg_id: int) -> bool:
+    """Можно ли этому человеку открыть тест с учётом раздела.
+    v118: закрытый раздел прячет тесты в каталоге бота и мини-приложения. ДЗ урока — исключение:
+    к нему пускает сам урок на сайте (у раздела предмета ученик доступа не получал, а ДЗ проходить должен)."""
+    cid = (test or {}).get("category_id")
+    if not cid or has_access(cid, tg_id):
+        return True
+    return is_lesson_test(test.get("id"))
+
+
 def visible_categories(tg_id: int, only_optional: bool = True) -> list:
     """Разделы, которые человек вправе видеть при выборе профильных."""
     ensure_schema()

@@ -243,7 +243,7 @@ def _fetch_test(test_id: int, user_tg_id: Optional[int] = None) -> Optional[dict
     # и число вопросов теста из закрытого раздела кому угодно.
     if test.get("category_id"):
         from services import category_service as _cs
-        if not _cs.has_access(test["category_id"], user_tg_id):
+        if not _cs.test_access_ok(test, user_tg_id):
             return None
     return test
 
