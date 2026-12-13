@@ -929,8 +929,9 @@ async def resend_missing_results(bot, min_age: int = 60) -> int:
 
 
 async def send_mistakes(bot, attempt_id: int, tg_id: int, claimed: bool = False) -> str:
-    """Разбор ошибок: вопрос, свой ответ, правильный. Картинками с водяным знаком, если тест шёл
-    картинками. Возвращает текст для всплывашки ('' — отправлено)."""
+    """Разбор ошибок: вопрос, свой ответ, правильный — картинками с водяным знаком ученика (v122: всегда,
+    и после теста текстом), удаляются через 24 ч от начала попытки. Возвращает текст для всплывашки
+    ('' — отправлено)."""
     from aiogram.types import BufferedInputFile
     from services import question_image as qi
     a = db.fetchone("SELECT a.*, u.tg_id, u.username FROM test_attempts a JOIN users u ON u.id=a.user_id WHERE a.id=?",
@@ -958,8 +959,11 @@ async def send_mistakes(bot, attempt_id: int, tg_id: int, claimed: bool = False)
     except (ValueError, TypeError):
         order = {}
     sent, n_bad = [], 0
-    # v114: разбор удаляется вместе с вопросами — начало попытки + 24 ч (не продлевается)
-    delete_at = media_delete_at(a) if fmt == "image" else None
+    # v114: разбор удаляется вместе с вопросами — начало попытки + 24 ч (не продлевается).
+    # v122: и после теста текстом тоже (раньше — оставался навсегда); не раньше чем через час
+    delete_at = media_delete_at(a)
+    if delete_at < now() + timedelta(hours=1):
+        delete_at = now() + timedelta(hours=1)
     from services.question_image import display_name as _dn
     wm_name = _dn("", a.get("first_name") or "", a.get("last_name") or "")
     from services import tg_flow as _tgf
@@ -984,21 +988,27 @@ async def send_mistakes(bot, attempt_id: int, tg_id: int, claimed: bool = False)
         correct = {i for i, o in enumerate(shown) if o["is_correct"]}
         chosen = {i for i, o in enumerate(shown) if o["id"] in chosen_ids}
         n_bad += 1
+        # v122: разбор всегда картинками с водяным знаком ученика (раньше после теста текстом — текстом)
         try:
-            if fmt == "image":
-                from services import web_photo as _wp
-                if _wp.ref(q):
+            from services import web_photo as _wp
+            if _wp.ref(q):
+                try:
                     from services import watermark_service as _wm
                     raw = await _wm.download_photo(bot, _wp.ref(q))
                     pm = await bot.send_photo(tg_id, BufferedInputFile(await qi.watermark_photo_async(
                         raw, a["username"] or "", tg_id, wm_name), "c.jpg"), protect_content=True)
                     sent.append(pm.message_id)
-                img = await qi.render_question_async(q.get("text") or "", [o["text"] for o in shown], n,
-                                                     len(qids), a["username"] or "", tg_id,
-                                                     {"correct": correct, "chosen": chosen},
-                                                     f"Ошибка: вопрос {n} из {len(qids)}", name=wm_name)
-                m = await bot.send_photo(tg_id, BufferedInputFile(img, "e.jpg"), protect_content=True)
-            else:
+                except Exception as e:
+                    log.warning("разбор ошибки %s/%s: картинка вопроса: %s", attempt_id, qid, e)
+            img = await qi.render_question_async(q.get("text") or "", [o["text"] for o in shown], n,
+                                                 len(qids), a["username"] or "", tg_id,
+                                                 {"correct": correct, "chosen": chosen},
+                                                 f"Ошибка: вопрос {n} из {len(qids)}", name=wm_name)
+            m = await bot.send_photo(tg_id, BufferedInputFile(img, "e.jpg"), protect_content=True)
+            sent.append(m.message_id)
+        except Exception as e:
+            log.warning("разбор ошибки %s/%s: %s", attempt_id, qid, e)
+            try:                                   # картинка не вышла — хотя бы текстом (тоже удалится)
                 from services.question_image import letter
                 your = ", ".join(f"{letter(i)}) {shown[i]['text']}" for i in sorted(chosen)) or "нет ответа"
                 right = ", ".join(f"{letter(i)}) {shown[i]['text']}" for i in sorted(correct))
@@ -1006,18 +1016,21 @@ async def send_mistakes(bot, attempt_id: int, tg_id: int, claimed: bool = False)
                                                   f"Ваш ответ: {utils.escape_html(your)}\n"
                                                   f"✅ Правильный ответ: {utils.escape_html(right)}",
                                            parse_mode="HTML", protect_content=True)
-            sent.append(m.message_id)
-        except Exception as e:
-            log.warning("разбор ошибки %s/%s: %s", attempt_id, qid, e)
+                sent.append(m.message_id)
+            except Exception:
+                pass
+        if sent:
+            schedule_delete(tg_id, sent[-2:], delete_at, access_id=a.get("access_id"), attempt_id=a["id"],
+                            test_id=a["test_id"])
         await asyncio.sleep(0.05)
     if not n_bad:
         return "Ошибок нет — все ответы верные."
-    if delete_at:
-        try:
-            m = await bot.send_message(tg_id, f"🕒 Разбор и вопросы удалятся из переписки {when(delete_at)}.")
-            sent.append(m.message_id)
-        except Exception:
-            pass
+    try:
+        m = await bot.send_message(tg_id, (f"🕒 Разбор и вопросы удалятся из переписки {when(delete_at)}."
+                                           if fmt == "image" else f"🕒 Разбор удалится из переписки {when(delete_at)}."))
+        sent.append(m.message_id)
+    except Exception:
+        pass
     schedule_delete(tg_id, sent, delete_at, access_id=a.get("access_id"), attempt_id=a["id"], test_id=a["test_id"])
     return ""
 

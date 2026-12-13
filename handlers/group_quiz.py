@@ -485,6 +485,27 @@ async def cb_gq_join(call: CallbackQuery):
         await call.answer(msgs.get(key, "Не удалось присоединиться."), show_alert=False)
 
 
+# ============ v120: быстрые нажатия теста в чате ============
+# aiogram проверяет каждое простое условие кнопки (F.data.startswith(...)) в отдельном потоке. Нажатие
+# «gqa:» шло мимо ~30 разделов бота и ~160 таких проверок, прежде чем дойти до своего обработчика,—
+# при 1500+ учениках в чате (а на вопрос с несколькими правильными каждый жмёт 2–4 кнопки) нажатия
+# не успевали за время вопроса. Этот роутер подключается в main.py ПЕРВЫМ, условие — без потока.
+answer_router = Router(name="group_quiz_answers")
+
+
+async def _is_gq_tap(call: CallbackQuery) -> bool:
+    d = call.data or ""
+    return d.startswith("gqa:") or d.startswith("gq:join:")
+
+
+@answer_router.callback_query(_is_gq_tap)
+async def cb_gq_fast(call: CallbackQuery, bot: Bot):
+    if (call.data or "").startswith("gqa:"):
+        await cb_image_answer(call, bot)
+    else:
+        await cb_gq_join(call)
+
+
 # ============ Catch-all групповых сообщений (В САМОМ КОНЦЕ!) ============
 # Идёт последним чтобы не перехватывать /stop, /launch_ и другие команды.
 

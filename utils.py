@@ -38,12 +38,16 @@ def get_or_create_user(tg_id: int, username: Optional[str] = None,
     оба не находили строку, и второй INSERT падал на UNIQUE(tg_id) —
     сайт отвечал 500, а бот подставлял пустого пользователя с id=0.
     """
-    db.execute(
-        "INSERT OR IGNORE INTO users (tg_id, username, first_name, last_name) "
-        "VALUES (?,?,?,?)",
-        (tg_id, username, first_name, last_name),
-    )
+    # v121: сперва читаем (без замка записи). Раньше INSERT OR IGNORE шёл на КАЖДОЕ нажатие
+    # кнопки и занимал общий замок записи базы, даже когда человек давно есть.
     row = db.fetchone("SELECT * FROM users WHERE tg_id = ?", (tg_id,))
+    if row is None:
+        db.execute(
+            "INSERT OR IGNORE INTO users (tg_id, username, first_name, last_name) "
+            "VALUES (?,?,?,?)",
+            (tg_id, username, first_name, last_name),
+        )
+        row = db.fetchone("SELECT * FROM users WHERE tg_id = ?", (tg_id,))
     if row is None:
         # Практически невозможно (строка только что гарантирована), но лучше
         # честная ошибка, чем KeyError у вызывающего кода
@@ -56,6 +60,22 @@ def get_or_create_user(tg_id: int, username: Optional[str] = None,
             (username, first_name, last_name, now_iso(), tg_id),
         )
         row = db.fetchone("SELECT * FROM users WHERE tg_id = ?", (tg_id,)) or row
+    return dict(row)
+
+
+def get_user_if_current(tg_id: int, username: Optional[str] = None,
+                        first_name: Optional[str] = None) -> Optional[dict]:
+    """v121: знакомый человек, у которого в Telegram не сменились username и имя, — одним чтением.
+
+    None — значит, нужен get_or_create_user (новый человек или имя сменилось). Только чтение:
+    его можно делать прямо в обработке нажатия, без перехода в поток (база в режиме WAL,
+    читатели не ждут писателей)."""
+    row = db.fetchone("SELECT * FROM users WHERE tg_id = ?", (tg_id,))
+    if row is None:
+        return None
+    if (username and row["username"] != username) or \
+       (first_name and row["first_name"] != first_name):
+        return None
     return dict(row)
 
 

@@ -3585,6 +3585,8 @@ def init_db() -> None:
         """)
         for _sql in (
             "CREATE INDEX IF NOT EXISTS idx_gqpa_gq ON group_quiz_poll_answers(group_quiz_id)",
+            # v120: вопрос с несколькими правильными — все выбранные варианты ученика ("[0, 2]")
+            "ALTER TABLE group_quiz_poll_answers ADD COLUMN option_ids TEXT",
             "ALTER TABLE group_quizzes ADD COLUMN current_question_id INTEGER",
             # v109: честный подсчёт пользователей (services/user_census.py)
             "ALTER TABLE users ADD COLUMN bot_status TEXT",       # ok | blocked | not_started | deactivated

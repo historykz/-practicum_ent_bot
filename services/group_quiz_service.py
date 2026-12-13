@@ -603,14 +603,20 @@ async def _send_question(bot: Bot, gq_id: int):
         "ORDER BY COALESCE(order_num, id)",
         (qid,))
     options = [o['text'] for o in options_rows]
-    correct_idx = next((i for i, o in enumerate(options_rows) if o['is_correct']), 0)
+    # v120: правильных может быть несколько (несколько «*» при импорте). Викторина Telegram
+    # (Quiz Poll) умеет только один — такой вопрос уходит обычным опросом с выбором нескольких
+    # вариантов, а проверяем сами: засчитан, только если выбраны все правильные и ни одного лишнего.
+    correct_all = [i for i, o in enumerate(options_rows) if o['is_correct']]
+    correct_idx = correct_all[0] if correct_all else 0
+    multi = len(correct_all) > 1
 
     time_per_q = gq.get('tpq') or test['time_per_question'] or 30
     open_period = max(5, min(600, time_per_q))
 
     total = len(qids)
     if (gq.get('fmt') or 'text') == 'image':
-        await _send_image_question(bot, gq, qids, idx, question, options_rows, correct_idx, open_period)
+        await _send_image_question(bot, gq, qids, idx, question, options_rows, correct_idx, open_period,
+                                   correct_all=correct_all if multi else None)
         return
     qtext = (question['text'] or "")[:290]
     if len(qtext) > 290:
@@ -668,17 +674,22 @@ async def _send_question(bot: Bot, gq_id: int):
         except Exception as e:
             logger.warning("group math render: %s", e)
 
+    if multi:
+        # обычный опрос: галочки у вариантов и кнопка «Проголосовать»; пояснение и правильные
+        # ответы бот пишет в чат, когда время вопроса выйдет (_reveal_multi_poll)
+        poll_kw = {"type": "regular", "allows_multiple_answers": True}
+    else:
+        poll_kw = {"type": "quiz", "correct_option_id": correct_idx,
+                   "explanation": (question.get('explanation') or "")[:200] or None}
     try:
         msg = await _tg(
             bot.send_poll,
             chat_id=gq['chat_id'],
             question=poll_question,
             options=options,
-            type="quiz",
-            correct_option_id=correct_idx,
             is_anonymous=False,
             open_period=open_period,
-            explanation=(question.get('explanation') or "")[:200] or None,
+            **poll_kw,
         )
     except TelegramBadRequest as e:
         # Telegram не принял сам вопрос (формат) — этот вопрос пропускаем
@@ -708,6 +719,8 @@ async def _send_question(bot: Bot, gq_id: int):
     poll_id = msg.poll.id
     _poll_to_gq[poll_id] = gq_id
     _poll_info[poll_id] = {"gq": gq_id, "qid": qid, "correct": correct_idx, "sent_at": now_iso()}
+    if multi:
+        _poll_info[poll_id].update({"correct_all": correct_all, "n": idx + 1, "total": total})
     from services import poll_routes as _pr
     _pr.save(poll_id, "group", _poll_info[poll_id])
 
@@ -755,6 +768,8 @@ async def _question_timeout(bot: Bot, gq_id: int, sleep_seconds: int):
         # а дойти от Telegram позже — его тоже надо засчитать
         if (gq.get('fmt') or 'text') == 'image':
             await _close_image_question(bot, gq, gq['current_question_index'])
+        else:
+            await _reveal_multi_poll(bot, gq)
         # Следующий
         db.execute(
             "UPDATE group_quizzes SET current_question_index=current_question_index+1 WHERE id=?",
@@ -767,6 +782,36 @@ async def _question_timeout(bot: Bot, gq_id: int, sleep_seconds: int):
         # вопроса, и раньше этот finally его стирал — тест выглядел «без таймера»
         if _question_timers.get(gq_id) is asyncio.current_task():
             _question_timers.pop(gq_id, None)
+
+
+async def _reveal_multi_poll(bot: Bot, gq: dict) -> None:
+    """v120: время вопроса с несколькими правильными вышло — правильные ответы, сколько ответили
+    и пояснение одним сообщением (обычный опрос Telegram сам правильные не показывает)."""
+    info = _poll_route(gq.get('current_poll_id') or "") if gq.get('current_poll_id') else None
+    ca = (info or {}).get("correct_all") or []
+    if len(ca) < 2 or info.get("revealed"):
+        return
+    info["revealed"] = True
+    try:
+        opts = json.loads(gq.get('current_poll_options') or "[]")
+    except (ValueError, TypeError):
+        opts = []
+    q = db.fetchone("SELECT explanation FROM questions WHERE id=?", (info.get("qid"),)) or {}
+    r = db.fetchone("SELECT COUNT(*) AS n, SUM(is_correct) AS ok FROM group_quiz_poll_answers "
+                    "WHERE group_quiz_id=? AND question_id=?", (gq['id'], info.get("qid"))) or {}
+    cnt, ok = int(r.get("n") or 0), int(r.get("ok") or 0)
+    right = "\n".join(f"• {escape_html(str(opts[i]))}" for i in ca if 0 <= i < len(opts))
+    text = (f"✅ <b>Вопрос {info.get('n', '')}/{info.get('total', '')}</b> — правильные ответы:\n{right}\n"
+            f"👥 Ответили: {cnt}" + (f" · верно {round(100 * ok / cnt)}%" if cnt else ""))
+    expl = (q.get("explanation") or "").strip()
+    if expl:
+        text += f"\n💡 {escape_html(expl[:600])}"
+    from services import tg_flow
+    try:
+        with tg_flow.priority(tg_flow.HIGH):
+            await _tg(bot.send_message, gq['chat_id'], text, parse_mode="HTML")
+    except Exception as e:
+        logger.info("тест #%s: ответы вопроса %s: %s", gq['id'], info.get('n'), e)
 
 
 def _forget_polls(gq_id: int) -> None:
@@ -819,20 +864,25 @@ async def on_poll_answer(bot: Bot, poll_id: str, option_ids: list[int],
     if not option_ids:
         # Сняли голос — игнор
         return True
-    chosen = option_ids[0]
     correct_idx = info.get("correct")
     if correct_idx is None:
         correct_idx = gq['current_poll_correct_index']
     qid = info.get("qid") or gq.get('current_question_id')
-    _record_answer(gq, user, qid, chosen, correct_idx, started_raw=info.get("sent_at") or gq['current_question_started_at'])
+    ca = info.get("correct_all")
+    # v120: вопрос с несколькими правильными — берём ВСЕ отмеченные варианты
+    chosen = sorted({int(x) for x in option_ids}) if ca and len(ca) > 1 else option_ids[0]
+    _record_answer(gq, user, qid, chosen, correct_idx, started_raw=info.get("sent_at") or gq['current_question_started_at'],
+                   correct_all=ca)
     return True
 
 
-def _record_answer(gq: dict, user, qid, chosen: int, correct_idx, started_raw: Optional[str] = None,
-                   started_ts: Optional[float] = None) -> str:
+def _record_answer(gq: dict, user, qid, chosen, correct_idx, started_raw: Optional[str] = None,
+                   started_ts: Optional[float] = None, correct_all=None) -> str:
     """Ответ одного участника на вопрос теста в чате (опрос или кнопка под картинкой).
     'ok' — засчитан; 'dup' — на этот вопрос уже отвечал (второй балл не даём); 'err'.
-    v114: общая для опросов и кнопок — один и тот же учёт, рейтинг и Excel."""
+    v114: общая для опросов и кнопок — один и тот же учёт, рейтинг и Excel.
+    v120: chosen — номер варианта или список номеров (вопрос с несколькими правильными,
+    correct_all): верно, только если выбраны все правильные и ни одного лишнего."""
     gq_id = gq['id']
     _mark_activity(gq['chat_id'], user.id)
     # Игрок зарегистрирован? Если нет — регистрируем на лету
@@ -858,7 +908,18 @@ def _record_answer(gq: dict, user, qid, chosen: int, correct_idx, started_raw: O
         if not player:
             return "err"
 
-    is_ok = chosen == correct_idx
+    if isinstance(chosen, (list, tuple, set)):
+        picked = sorted({int(x) for x in chosen})
+    else:
+        picked = [int(chosen)]
+    if not picked:
+        return "err"
+    multi = bool(correct_all) and len(correct_all) > 1
+    if multi:
+        is_ok = set(picked) == {int(x) for x in correct_all}
+    else:
+        is_ok = len(picked) == 1 and picked[0] == correct_idx
+    ids_json = json.dumps(picked) if multi or len(picked) > 1 else None
 
     # Время ответа — от отправки СВОЕГО вопроса
     answer_time = 0
@@ -877,8 +938,8 @@ def _record_answer(gq: dict, user, qid, chosen: int, correct_idx, started_raw: O
     with db.transaction() as _c:
         if qid:
             cur = _c.execute("INSERT OR IGNORE INTO group_quiz_poll_answers (group_quiz_id, tg_id, question_id, "
-                             "option_index, is_correct) VALUES (?,?,?,?,?)",
-                             (gq_id, user.id, int(qid), int(chosen), 1 if is_ok else 0))
+                             "option_index, is_correct, option_ids) VALUES (?,?,?,?,?,?)",
+                             (gq_id, user.id, int(qid), picked[0], 1 if is_ok else 0, ids_json))
             if getattr(cur, "rowcount", 1) == 0:
                 return "dup"
         _c.execute(
@@ -1076,7 +1137,7 @@ def _final_kb(test_id: Optional[int], gq: Optional[dict] = None) -> InlineKeyboa
     if gq and (gq.get('mistakes') or 'allow') != 'deny':
         # v114: свои ошибки — только в личке, чтобы не раскрывать ответы в чате; 1 раз, 10 минут
         rows.append([InlineKeyboardButton(
-            text=f"📝 Мои ошибки — в личке (1 раз, {GROUP_MISTAKES_MINUTES} мин)",
+            text=f"📝 Мои ошибки картинками — в личке (1 раз, {GROUP_MISTAKES_MINUTES} мин)",
             url=f"https://t.me/{bu}?start=gqm_{gq['id']}",
         )])
     if test_id:
@@ -1366,15 +1427,18 @@ def _gq_media_at(gq: dict):
     return at
 
 
-def _image_kb(gq_id: int, idx: int, n: int) -> InlineKeyboardMarkup:
+def _image_kb(gq_id: int, idx: int, n: int, multi: bool = False) -> InlineKeyboardMarkup:
     from services.question_image import letter
     btns = [InlineKeyboardButton(text=letter(i), callback_data=f"gqa:{gq_id}:{idx}:{i}") for i in range(n)]
     rows = [btns[k:k + 5] for k in range(0, len(btns), 5)]
+    if multi:
+        # v120: несколько правильных — отметить буквы (у каждого свой выбор), потом «Готово»
+        rows.append([InlineKeyboardButton(text="✅ Готово", callback_data=f"gqa:{gq_id}:{idx}:ok")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 async def _send_image_question(bot: Bot, gq: dict, qids: list, idx: int, question: dict, options_rows: list,
-                               correct_idx: int, open_period: int) -> None:
+                               correct_idx: int, open_period: int, correct_all: Optional[list] = None) -> None:
     from aiogram.types import BufferedInputFile
     from services import channel_tests as _ct
     from services import question_image as qi
@@ -1397,11 +1461,14 @@ async def _send_image_question(bot: Bot, gq: dict, qids: list, idx: int, questio
                 except TelegramBadRequest as e:
                     logger.warning("тест #%s: картинка-контекст не ушла: %s", gq_id, e)
             key, fid, data = await qi.shared_question(question.get('text') or "", options, n, total)
-            caption = (f"<b>Вопрос {n}/{total}</b> · ⏱ {open_period} сек\n"
-                       f"Выберите правильный ответ:")
+            multi = bool(correct_all) and len(correct_all) > 1
+            caption = (f"<b>Вопрос {n}/{total}</b> · ⏱ {open_period} сек\n" +
+                       ("☑️ Отметьте <b>все</b> правильные ответы и нажмите «✅ Готово»:" if multi
+                        else "Выберите правильный ответ:"))
             msg = await _tg(bot.send_photo, chat_id=chat_id,
                             photo=fid or BufferedInputFile(data, filename="q.jpg"),
-                            caption=caption, parse_mode="HTML", reply_markup=_image_kb(gq_id, idx, len(options)),
+                            caption=caption, parse_mode="HTML",
+                            reply_markup=_image_kb(gq_id, idx, len(options), multi=multi),
                             protect_content=True)
     except TelegramBadRequest as e:
         if key:
@@ -1430,6 +1497,11 @@ async def _send_image_question(bot: Bot, gq: dict, qids: list, idx: int, questio
     sent.append(msg.message_id)
     info = {"gq": gq_id, "qid": qid, "correct": correct_idx, "sent_at": now_iso(), "sent_at_ts": time.time(),
             "msg_id": msg.message_id, "n_opts": len(options), "tpq": open_period, "idx": idx, "n": n, "total": total}
+    if correct_all and len(correct_all) > 1:
+        info["correct_all"] = list(correct_all)
+    if len(_img_q) > 5000:              # v122: не копить вечно — старые вопросы перечитаются из poll_routes
+        for _k in list(_img_q)[:2500]:
+            _img_q.pop(_k, None)
     _img_q[(gq_id, idx)] = info
     from services import poll_routes as _pr
     _pr.save(f"gimg:{gq_id}:{idx}", "gimg", info)
@@ -1457,6 +1529,9 @@ def _img_route(gq_id: int, idx: int) -> Optional[dict]:
     from services import poll_routes as _pr
     info = _pr.get(f"gimg:{gq_id}:{idx}", "gimg")
     if info:
+        if len(_img_q) > 5000:
+            for _k in list(_img_q)[:2500]:
+                _img_q.pop(_k, None)
         _img_q[(gq_id, idx)] = info
     return info
 
@@ -1468,14 +1543,25 @@ async def _close_image_question(bot: Bot, gq: dict, idx: int, paused: bool = Fal
         return
     info["closed"] = True
     from services.question_image import letter
+    ca = info.get("correct_all") or []
+    # v120: кто отметил буквы, но не успел нажать «Готово», — засчитываем отмеченное
+    for key in [k for k in list(_img_sel) if k[0] == gq['id'] and k[1] == idx]:
+        sel = _img_sel.pop(key, None)
+        if sel and sel.get("opts") and not paused:
+            try:
+                _record_answer(gq, sel["user"], info['qid'], sorted(sel["opts"]), int(info['correct']),
+                               started_ts=info.get("sent_at_ts"), correct_all=ca)
+            except Exception as e:
+                logger.warning("тест #%s: незавершённый выбор %s: %s", gq['id'], key[2], e)
     if paused:
         caption = f"<b>Вопрос {info['n']}/{info['total']}</b>\n⏸ Тест на паузе — вопрос придёт снова."
     else:
         r = db.fetchone("SELECT COUNT(*) AS n, SUM(is_correct) AS ok FROM group_quiz_poll_answers "
                         "WHERE group_quiz_id=? AND question_id=?", (gq['id'], info['qid'])) or {}
         cnt, ok = int(r.get("n") or 0), int(r.get("ok") or 0)
-        caption = (f"<b>Вопрос {info['n']}/{info['total']}</b>\n"
-                   f"✅ Правильный ответ: <b>{letter(int(info['correct']))}</b>\n"
+        right = (f"✅ Правильные ответы: <b>{', '.join(letter(int(i)) for i in ca)}</b>" if len(ca) > 1
+                 else f"✅ Правильный ответ: <b>{letter(int(info['correct']))}</b>")
+        caption = (f"<b>Вопрос {info['n']}/{info['total']}</b>\n{right}\n"
                    f"👥 Ответили: {cnt}" + (f" · верно {round(100 * ok / cnt)}%" if cnt else ""))
     from services import tg_flow
     try:
@@ -1491,28 +1577,89 @@ async def on_image_answer(bot: Bot, call) -> str:
     from services.question_image import letter
     try:
         _, gq_s, idx_s, opt_s = call.data.split(":")
-        gq_id, idx, opt = int(gq_s), int(idx_s), int(opt_s)
+        gq_id, idx = int(gq_s), int(idx_s)
+        opt = -1 if opt_s == "ok" else int(opt_s)
     except (ValueError, AttributeError):
         return ""
     info = _img_route(gq_id, idx)
     if not info:
         return "⏱ Этот вопрос уже закрыт."
-    if not (0 <= opt < int(info.get("n_opts") or 0)):
+    multi = len(info.get("correct_all") or []) > 1
+    if opt_s == "ok" and not multi:
+        return ""
+    if opt_s != "ok" and not (0 <= opt < int(info.get("n_opts") or 0)):
         return ""
     if time.time() > float(info.get("sent_at_ts") or 0) + int(info.get("tpq") or 30) + IMG_GRACE_SECONDS:
         return "⏱ Время на этот вопрос вышло."
     gq = _gq_row(gq_id)
     if not gq or gq['status'] not in ('running',):
         return "⏸ Тест на паузе." if gq and gq['status'] == 'paused' else "Тест уже завершён."
+    if multi:
+        return _multi_tap(gq, info, call.from_user, opt)
     res = _record_answer(gq, call.from_user, info['qid'], opt, int(info['correct']), started_ts=info.get("sent_at_ts"))
     if res == "dup":
-        prev = db.fetchone("SELECT option_index FROM group_quiz_poll_answers WHERE group_quiz_id=? AND tg_id=? "
-                           "AND question_id=?", (gq_id, call.from_user.id, info['qid']))
-        p = letter(int(prev["option_index"])) if prev and prev.get("option_index") is not None else "—"
-        return f"Ваш ответ уже принят: {p}. Изменить нельзя."
+        return f"Ваш ответ уже принят: {_given_letters(gq_id, call.from_user.id, info['qid'])}. Изменить нельзя."
     if res != "ok":
         return "⚠️ Не получилось принять ответ, нажмите ещё раз."
     return f"✅ Ответ принят: {letter(opt)}"
+
+
+_img_sel: dict = {}            # v120: (gq_id, idx, tg_id) -> {"opts": set, "user": ...} — отмечено до «Готово»
+
+
+def _given_letters(gq_id: int, tg_id: int, qid) -> str:
+    """Какие варианты этот человек уже отправил на вопрос («А, С»), или «—»."""
+    from services.question_image import letter
+    prev = db.fetchone("SELECT option_index, option_ids FROM group_quiz_poll_answers WHERE group_quiz_id=? "
+                       "AND tg_id=? AND question_id=?", (gq_id, tg_id, qid))
+    if not prev:
+        return "—"
+    ids = []
+    if prev.get("option_ids"):
+        from services import answer_check as _ac
+        ids = _ac.normalize(prev["option_ids"])
+    if not ids and prev.get("option_index") is not None:
+        ids = [int(prev["option_index"])]
+    return ", ".join(letter(int(i)) for i in sorted(ids)) or "—"
+
+
+def _multi_tap(gq: dict, info: dict, user, opt: int) -> str:
+    """v120: вопрос-картинка с несколькими правильными. Буква — отметить/снять (выбор у каждого
+    свой, кнопки общие), «✅ Готово» (opt = -1) — отправить. Не успел нажать «Готово» — при
+    закрытии вопроса засчитается то, что отмечено."""
+    from types import SimpleNamespace
+    from services.question_image import letter
+    gq_id, qid = gq['id'], info['qid']
+    key = (gq_id, int(info.get("idx", 0)), user.id)
+    if db.fetchone("SELECT 1 AS x FROM group_quiz_poll_answers WHERE group_quiz_id=? AND tg_id=? AND question_id=?",
+                   (gq_id, user.id, qid)):
+        _img_sel.pop(key, None)
+        return f"Ваш ответ уже принят: {_given_letters(gq_id, user.id, qid)}. Изменить нельзя."
+    sel = _img_sel.get(key)
+    if opt < 0:
+        if not sel or not sel["opts"]:
+            return "Сначала отметьте правильные варианты (буквы), потом «✅ Готово»."
+        res = _record_answer(gq, sel["user"], qid, sorted(sel["opts"]), int(info['correct']),
+                             started_ts=info.get("sent_at_ts"), correct_all=info.get("correct_all"))
+        if res == "dup":
+            _img_sel.pop(key, None)
+            return f"Ваш ответ уже принят: {_given_letters(gq_id, user.id, qid)}. Изменить нельзя."
+        if res != "ok":
+            return "⚠️ Не получилось принять ответ, нажмите «✅ Готово» ещё раз."
+        _img_sel.pop(key, None)
+        return f"✅ Ответ принят: {', '.join(letter(i) for i in sorted(sel['opts']))}"
+    if sel is None:
+        sel = _img_sel[key] = {"opts": set(), "user": SimpleNamespace(
+            id=user.id, first_name=getattr(user, "first_name", None), last_name=getattr(user, "last_name", None),
+            username=getattr(user, "username", None))}
+    if opt in sel["opts"]:
+        sel["opts"].discard(opt)
+    else:
+        sel["opts"].add(opt)
+    if not sel["opts"]:
+        return "Выбор снят. Отметьте правильные варианты и нажмите «✅ Готово»."
+    return (f"Отмечено: {', '.join(letter(i) for i in sorted(sel['opts']))}. "
+            f"Отметьте все правильные и нажмите «✅ Готово». Повторное нажатие буквы снимает отметку.")
 
 
 # ---------- разбор ошибок теста в чате — в личке, 1 раз, 10 минут ----------
@@ -1537,8 +1684,17 @@ def claim_group_mistakes(gq_id: int, tg_id: int) -> tuple:
     return True, ""
 
 
+def mistakes_delete_at(media_at):
+    """v122: когда удалить разбор — как вопросы теста (начало + 24 ч), но не раньше чем через час."""
+    from services import channel_tests as _ct
+    from datetime import timedelta as _td
+    floor = _ct.now() + _td(hours=1)
+    return media_at if media_at and media_at > floor else floor
+
+
 async def send_group_mistakes(bot: Bot, gq_id: int, tg_id: int) -> str:
-    """Ошибки участника теста в чате — ему в личку (картинками со знаком, если тест шёл картинками)."""
+    """Ошибки участника теста в чате — ему в личку картинками с его водяным знаком (v122: всегда, и после
+    теста опросами). Удаляются вместе с вопросами — начало теста + 24 ч."""
     from aiogram.types import BufferedInputFile
     from services import channel_tests as _ct
     from services import question_image as qi
@@ -1546,10 +1702,11 @@ async def send_group_mistakes(bot: Bot, gq_id: int, tg_id: int) -> str:
     u = db.fetchone("SELECT username, first_name, last_name FROM users WHERE tg_id=?", (tg_id,)) or {}
     qids = _list_question_ids(gq['test_id'])[:max(0, int(gq['current_question_index'] or 0) + 1)]
     ans = {r["question_id"]: r for r in db.fetchall(
-        "SELECT question_id, option_index, is_correct FROM group_quiz_poll_answers WHERE group_quiz_id=? AND tg_id=?",
+        "SELECT question_id, option_index, option_ids, is_correct FROM group_quiz_poll_answers "
+        "WHERE group_quiz_id=? AND tg_id=?",
         (gq['id'], tg_id))}
-    img = (gq.get('fmt') or 'text') == 'image'
-    at = _gq_media_at(gq) if img else None
+    # v122: разбор всегда картинками и всегда удаляется через 24 ч (раньше после теста опросами — текстом и навсегда)
+    at = mistakes_delete_at(_gq_media_at(gq))
     name = qi.display_name("", u.get("first_name") or "", u.get("last_name") or "")
     sent, n_bad = [], 0
     for n, qid in enumerate(qids, 1):
@@ -1563,30 +1720,47 @@ async def send_group_mistakes(bot: Bot, gq_id: int, tg_id: int) -> str:
                            "ORDER BY COALESCE(order_num, id)", (qid,))
         correct = {i for i, o in enumerate(opts) if o["is_correct"]}
         chosen = {int(a["option_index"])} if a and a.get("option_index") is not None else set()
+        if a and a.get("option_ids"):          # v120: вопрос с несколькими правильными
+            from services import answer_check as _ac
+            chosen = set(_ac.normalize(a["option_ids"])) or chosen
         n_bad += 1
         try:
-            if img:
-                data = await qi.render_question_async(q.get("text") or "", [o["text"] for o in opts], n, len(qids),
-                                                      u.get("username") or "", tg_id,
-                                                      {"correct": correct, "chosen": chosen},
-                                                      f"Ошибка: вопрос {n} из {len(qids)}", name=name)
-                m = await bot.send_photo(tg_id, BufferedInputFile(data, "e.jpg"), protect_content=True)
-            else:
+            # картинка самого вопроса (если есть) — тоже с его знаком
+            from services import web_photo as _wp
+            if _wp.ref(q):
+                try:
+                    from services import watermark_service as _wm
+                    raw = await _wm.download_photo(bot, _wp.ref(q))
+                    pm = await bot.send_photo(tg_id, BufferedInputFile(await qi.watermark_photo_async(
+                        raw, u.get("username") or "", tg_id, name), "c.jpg"), protect_content=True)
+                    sent.append(pm.message_id)
+                except Exception as e:
+                    logger.warning("разбор теста в чате #%s: картинка вопроса %s: %s", gq_id, qid, e)
+            data = await qi.render_question_async(q.get("text") or "", [o["text"] for o in opts], n, len(qids),
+                                                  u.get("username") or "", tg_id,
+                                                  {"correct": correct, "chosen": chosen},
+                                                  f"Ошибка: вопрос {n} из {len(qids)}", name=name)
+            m = await bot.send_photo(tg_id, BufferedInputFile(data, "e.jpg"), protect_content=True)
+            sent.append(m.message_id)
+        except Exception as e:
+            logger.warning("разбор теста в чате #%s для %s: %s", gq_id, tg_id, e)
+            try:                               # картинка не вышла — хотя бы текстом (тоже удалится)
                 your = ", ".join(f"{qi.letter(i)}) {opts[i]['text']}" for i in sorted(chosen)) or "нет ответа"
                 right = ", ".join(f"{qi.letter(i)}) {opts[i]['text']}" for i in sorted(correct))
                 m = await bot.send_message(tg_id, f"❌ <b>Вопрос {n} из {len(qids)}</b>\n{escape_html(q['text'] or '')}\n\n"
                                                   f"Ваш ответ: {escape_html(your)}\n✅ Правильный ответ: {escape_html(right)}",
                                            parse_mode="HTML", protect_content=True)
-            sent.append(m.message_id)
-        except Exception as e:
-            logger.warning("разбор теста в чате #%s для %s: %s", gq_id, tg_id, e)
+                sent.append(m.message_id)
+            except Exception:
+                pass
+        if sent:
+            _ct.schedule_delete(tg_id, sent[-2:], at, test_id=gq['test_id'], group_quiz_id=gq['id'])
     if not n_bad:
         return "Ошибок нет — все ответы верные."
-    if at:
-        try:
-            m = await bot.send_message(tg_id, f"🕒 Разбор удалится {_ct.when(at)}.")
-            sent.append(m.message_id)
-        except Exception:
-            pass
+    try:
+        m = await bot.send_message(tg_id, f"🕒 Разбор удалится из переписки {_ct.when(at)}.")
+        sent.append(m.message_id)
+    except Exception:
+        pass
     _ct.schedule_delete(tg_id, sent, at, test_id=gq['test_id'], group_quiz_id=gq['id'])
     return ""

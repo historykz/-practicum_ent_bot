@@ -38,7 +38,7 @@ _HELP = (
     "D) 7</code>\n\n"
     "• <code>[img:файл]</code> в строке вопроса — картинка вопроса\n"
     "• <code>[img:файл]</code> в варианте — картинка варианта\n"
-    "• <code>*</code> в конце — правильный ответ\n"
+    "• <code>*</code> в конце — правильный ответ (несколько <code>*</code> — несколько правильных)\n"
     "• Пустая строка разделяет вопросы\n\n"
     "Бот сам поймёт: если у вариантов картинки — склеит их в одно фото A/B/C/D.\n\n"
     "/cancel — отмена."
@@ -109,7 +109,8 @@ async def msg_import_zip(message: Message, state: FSMContext, bot: Bot):
             opts_with_img = [o for o in q['options'] if o.get('image')]
             merged_file_id = None
             option_texts = []
-            correct_idx = 0
+            # v120: несколько «*» — несколько правильных (раньше оставался последний)
+            correct_set = {idx for idx, o in enumerate(q['options']) if o.get('correct')} or {0}
 
             if opts_with_img:
                 # Склеиваем варианты-картинки в одно фото A/B/C/D
@@ -122,14 +123,10 @@ async def msg_import_zip(message: Message, state: FSMContext, bot: Bot):
                 letters = "ABCDE"
                 for idx, o in enumerate(q['options']):
                     option_texts.append(letters[idx])
-                    if o['correct']:
-                        correct_idx = idx
             else:
                 # Обычные текстовые варианты
                 for idx, o in enumerate(q['options']):
                     option_texts.append(o['text'][:100] or f"вариант {idx+1}")
-                    if o['correct']:
-                        correct_idx = idx
 
             # 3. Сохраняем вопрос в БД
             # Если у вопроса своя картинка — она в photo_file_id.
@@ -152,7 +149,7 @@ async def msg_import_zip(message: Message, state: FSMContext, bot: Bot):
                 db.execute(
                     "INSERT INTO question_options (question_id, text, is_correct, order_num) "
                     "VALUES (?,?,?,?)",
-                    (qid, otext, 1 if idx == correct_idx else 0, idx))
+                    (qid, otext, 1 if idx in correct_set else 0, idx))
             created += 1
         except Exception as e:
             log.exception("zip import q%s: %s", qi, e)

@@ -224,23 +224,66 @@ def _norm(text: str) -> str:
     return _re.sub(r"\s+", " ", (text or "").strip()).casefold()
 
 
+_STAR_END = _re.compile(r"\s*[*＊]+\s*$")
+_STAR_START = _re.compile(r"^\s*[*＊]+\s*")
+
+
+def split_star(text: str) -> tuple:
+    """v120: «Париж *», «Париж*», «* Париж» → («Париж», True). Без звёздочки — (текст, False)."""
+    t = text or ""
+    if _STAR_END.search(t) and _STAR_END.sub("", t).strip():
+        return _STAR_END.sub("", t).strip(), True
+    if _STAR_START.match(t) and _STAR_START.sub("", t).strip():
+        return _STAR_START.sub("", t).strip(), True
+    return t, False
+
+
+def item_correct(item: dict) -> list:
+    """Номера правильных вариантов элемента буфера (старые элементы — одно поле correct)."""
+    n = len(item.get("options") or [])
+    out = []
+    for x in item.get("correct_all") or [item.get("correct", -1)]:
+        try:
+            x = int(x)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= x < n and x not in out:
+            out.append(x)
+    return sorted(out)
+
+
 def poll_to_item(poll) -> tuple:
     """QuizPoll из сообщения → элемент буфера. (item, None) или (None, причина).
-    Тексты вопроса и вариантов берутся как есть — без правок и сокращений."""
+    Тексты вопроса и вариантов берутся как есть — без правок и сокращений.
+    v120: «*» у вариантов = правильные, их может быть несколько (викторина Telegram даёт
+    отметить только один, поэтому остальные отмечают звёздочкой). Звёздочки главнее
+    отметки викторины; со звёздочками принимается и обычный опрос (в т.ч. «несколько ответов»)."""
     if poll is None:
         return None, "not_poll"
-    if getattr(poll, "type", None) != "quiz":
-        return None, "not_quiz"
     question = (poll.question or "").strip()
-    options = [(o.text or "") for o in (poll.options or [])]
+    raw = [(o.text or "") for o in (poll.options or [])]
+    options, stars = [], []
+    for i, t in enumerate(raw):
+        clean, star = split_star(t)
+        options.append(clean)
+        if star:
+            stars.append(i)
+    is_quiz = getattr(poll, "type", None) == "quiz"
+    if not stars and not is_quiz:
+        return None, "not_quiz"
     if not question:
         return None, "no_question"
     if len(options) < 2:
         return None, "no_options"
-    correct = getattr(poll, "correct_option_id", None)
-    if correct is None or not 0 <= int(correct) < len(options):
-        return None, "no_correct"
-    return {"poll_id": poll.id, "question": poll.question, "options": options, "correct": int(correct),
+    if stars:
+        correct_all = stars
+    else:
+        correct = getattr(poll, "correct_option_id", None)
+        if correct is None or not 0 <= int(correct) < len(options):
+            return None, "no_correct"
+        correct_all = [int(correct)]
+    return {"poll_id": poll.id, "question": poll.question, "options": options, "correct": correct_all[0],
+            "correct_all": correct_all,
             "explanation": getattr(poll, "explanation", None) or "",
             "added_at": _dt.utcnow().strftime("%Y-%m-%dT%H:%M:%S")}, None
 
@@ -337,16 +380,17 @@ def _commit_items(tg_id, user_id: int, target: dict, items: list) -> dict:
     saved = 0
     for it in items:
         options = list(it.get("options") or [])
-        correct = int(it.get("correct", -1))
-        if not (it.get("question") or "").strip() or len(options) < 2 or not 0 <= correct < len(options):
+        correct_all = item_correct(it)
+        if not (it.get("question") or "").strip() or len(options) < 2 or not correct_all:
             continue
+        correct = correct_all[0]
         order += 1
         db.execute("INSERT INTO questions (test_id, text, explanation, source_type, poll_id, order_num) "
                    "VALUES (?,?,?,?,?,?)",
                    (int(test_id), it["question"], it.get("explanation") or "", "poll_import", it.get("poll_id"), order))
         qid = db.fetchone("SELECT last_insert_rowid() AS id")["id"]
         db.executemany("INSERT INTO question_options (question_id, text, is_correct, order_num) VALUES (?,?,?,?)",
-                       [(qid, o, 1 if i == correct else 0, i) for i, o in enumerate(options)])
+                       [(qid, o, 1 if i in correct_all else 0, i) for i, o in enumerate(options)])
         try:
             db.execute("INSERT INTO imported_polls (test_id, poll_id, question_text, raw_data, correct_option_id, "
                        "needs_manual_correct_answer, imported_by) VALUES (?,?,?,?,?,0,?)",
