@@ -173,6 +173,15 @@ def _who(rec: dict) -> tuple:
     return (("@" + rec["username"]) if rec["username"] else (name or "—")), name
 
 
+def _tg_cell(tg):
+    """v122: Telegram ID ученика в Excel. Аккаунт только с сайта (без Telegram) — прочерк."""
+    try:
+        v = int(tg or 0)
+    except (TypeError, ValueError):
+        return "—"
+    return v if v > 0 else "—"
+
+
 def _safe_name(s: str) -> str:
     return re.sub(r"[\\/:*?\"<>|\n\r\t]+", " ", s or "").strip()[:60] or "тест"
 
@@ -191,7 +200,7 @@ def _test_rows(test_id: int, qs: list, mode: str) -> list:
             else:
                 cells += [by.get(t, 0), _pct(by.get(t, 0), tmax[t])]
         u, n = _who(rec)
-        rows.append((total, [u, n, rec["where"], _local(rec["when"]), rec["tries"]] + cells
+        rows.append((total, [u, n, _tg_cell(tg), rec["where"], _local(rec["when"]), rec["tries"]] + cells
                      + [total, _pct(total, total_max)]))
     rows.sort(key=lambda x: (-x[0], str(x[1][1]).lower()))
     return [[i] + r for i, (_t, r) in enumerate(rows, 1)]
@@ -213,7 +222,7 @@ def test_xlsx(test_id: int) -> Optional[tuple]:
     for mode, title in SHEETS:
         data = _test_rows(test_id, qs, mode)
         n = len(data)
-        sheets.append({"name": title, "fixed": ["№", "Ученик", "Имя", "Где проходил", "Дата", "Попыток"],
+        sheets.append({"name": title, "fixed": ["№", "Ученик", "Имя", "Telegram ID", "Где проходил", "Дата", "Попыток"],
                        "groups": groups, "sub": ["баллы", "%"], "rows": data,
                        "tail": [f"Итого баллы (макс {total_max})", "Итого %"]})
     if not n:
@@ -258,7 +267,7 @@ def _section_rows(tests: list, mode: str) -> tuple:
             else:
                 cells += ["нет", ""]
         u, n = _who(who)
-        rows.append((got, [u, n] + cells + [got, _pct(got, mx), f"{done} из {len(cols)}"]))
+        rows.append((got, [u, n, _tg_cell(tg)] + cells + [got, _pct(got, mx), f"{done} из {len(cols)}"]))
     rows.sort(key=lambda x: (-x[0], str(x[1][1]).lower()))
     return cols, [[i] + r for i, (_g, r) in enumerate(rows, 1)]
 
@@ -277,7 +286,7 @@ def section_xlsx(category_id: int) -> Optional[tuple]:
         if not cols:
             return None
         n = len(data)
-        sheets.append({"name": title, "fixed": ["№", "Ученик", "Имя"],
+        sheets.append({"name": title, "fixed": ["№", "Ученик", "Имя", "Telegram ID"],
                        "groups": [f"{(c['title'] or '')[:40]} (макс {c['max']})" for c in cols],
                        "sub": ["баллы", "%"], "rows": data,
                        "tail": ["Итого баллы", "Итого % (по пройденным)", "Тестов пройдено"]})
@@ -303,7 +312,7 @@ def _clock(iso) -> str:
 
 def chat_quiz_xlsx(gq_id: int) -> Optional[tuple]:
     """Все участники одного теста в чате — тот же порядок, что в ТОП-20 (больше верных, при равенстве
-    быстрее). Колонки: №, Ученик, Имя, Баллы (из N), Время (сек), Во сколько, Где проходил, Итог %.
+    быстрее). Колонки: №, Ученик, Имя, Telegram ID (v122), Баллы (из N), Время (сек), Во сколько, Где проходил, Итог %.
     (байты, имя файла, сколько участников) или None — никто не ответил."""
     gq = db.fetchone("SELECT * FROM group_quizzes WHERE id=?", (int(gq_id),))
     if not gq:
@@ -326,9 +335,10 @@ def chat_quiz_xlsx(gq_id: int) -> Optional[tuple]:
     for i, p in enumerate(players, 1):
         who, name = _who({"username": p.get("username") or "", "name": p.get("full_name") or ""})
         correct = int(p.get("correct_answers") or 0)
-        rows.append([i, who, name, correct, int(p.get("total_time_seconds") or 0),
+        rows.append([i, who, name, _tg_cell(p.get("tg_id")), correct, int(p.get("total_time_seconds") or 0),
                      _clock(last.get(p["tg_id"]) or when_end), where, _pct(correct, qcount) or 0])
-    headers = ["№", "Ученик", "Имя", f"Баллы (из {qcount})", "Время, сек", "Во сколько", "Где проходил", "Итог %"]
+    headers = ["№", "Ученик", "Имя", "Telegram ID", f"Баллы (из {qcount})", "Время, сек", "Во сколько", "Где проходил",
+               "Итог %"]
     blob = xlsx_writer.build(headers, rows, sheet="Итоги")
     day = _local(when_end)[:10]
     return blob, f"Итоги — {_safe_name(test.get('title') or 'тест')} — {day}.xlsx", len(rows)

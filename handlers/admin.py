@@ -638,7 +638,7 @@ async def cb_append_star_ask(call: CallbackQuery, state: FSMContext):
         f"B) вариант *\n"
         f"C) вариант\n"
         f"D) вариант</pre>\n\n"
-        f"где <b>*</b> — правильный ответ.\n\n"
+        f"где <b>*</b> — правильный ответ (несколько <b>*</b> — несколько правильных).\n\n"
         f"Или просто отправь текст таким же форматом сообщением.\n\n"
         f"/cancel для отмены.")
     await call.answer()
@@ -873,7 +873,7 @@ async def cb_import_file_ask(call: CallbackQuery, state: FSMContext):
         "A) вариант\n"
         "B) вариант *\n"
         "C) вариант</pre>\n\n"
-        "где <b>*</b> — правильный ответ.\n\n"
+        "где <b>*</b> — правильный ответ (несколько <b>*</b> — несколько правильных).\n\n"
         "/cancel для отмены.")
     await call.answer()
 
@@ -1111,6 +1111,9 @@ def _qp_main_kb(n: int) -> InlineKeyboardMarkup:
 def _qp_intro(target: dict, n: int) -> str:
     head = (f"📥 <b>Импорт QuizPoll</b>\nКуда: <b>{utils.escape_html(quiz_importer.target_label(target))}</b>\n\n"
             "Отправляйте QuizPoll-вопросы по одному (викторина с отмеченным правильным ответом).\n"
+            "Несколько правильных ответов: поставьте <b>*</b> в конце каждого правильного варианта "
+            "(например «Париж *»). Звёздочки уберутся, вопрос станет многовариантным. "
+            "Со звёздочками подойдёт и обычный опрос.\n"
             "Все полученные вопросы будут временно сохранены — в тест они попадут "
             "только после кнопки «✅ Сохранить».")
     if n:
@@ -1511,8 +1514,10 @@ async def _qp_view(call: CallbackQuery, tg: int, page: int):
     start = page * QP_PAGE
     for i, it in enumerate(items[start:start + QP_PAGE], start + 1):
         opts = it.get("options") or []
-        corr = opts[it["correct"]] if 0 <= it.get("correct", -1) < len(opts) else "?"
-        lines.append(f"{i}. {utils.escape_html(it['question'][:90])}\n    ✅ {utils.escape_html(corr[:50])} · вариантов: {len(opts)}")
+        ca = quiz_importer.item_correct(it)
+        corr = "; ".join(opts[k][:50] for k in ca) if ca else "?"
+        many = f" (правильных: {len(ca)})" if len(ca) > 1 else ""
+        lines.append(f"{i}. {utils.escape_html(it['question'][:90])}\n    ✅ {utils.escape_html(corr[:120])}{many} · вариантов: {len(opts)}")
     lines += ["", f"Всего: <b>{len(items)}</b>" + (f" · страница {page + 1}/{pages}" if pages > 1 else ""),
               "Кнопка 🗑 N удаляет вопрос N из списка."]
     kb = InlineKeyboardBuilder()
@@ -1567,7 +1572,8 @@ async def _qp_accept_poll(message: Message, state: FSMContext, tg: int):
     if err:
         text = {
             "not_quiz": "⚠️ Это обычный опрос, а не викторина (QuizPoll). Вопрос не был добавлен.\n"
-                        "Создайте опрос в режиме «Викторина» и отметьте правильный ответ.",
+                        "Создайте опрос в режиме «Викторина» и отметьте правильный ответ "
+                        "или поставьте * в конце правильных вариантов (можно у нескольких).",
             "no_question": "⚠️ В этом QuizPoll нет текста вопроса. Вопрос не был добавлен.",
             "no_options": "⚠️ В этом QuizPoll меньше двух вариантов ответа. Вопрос не был добавлен.",
             "no_correct": "⚠️ Не удалось определить правильный ответ в этом QuizPoll.\nВопрос не был добавлен.\n\n"
@@ -1590,8 +1596,10 @@ async def _qp_accept_poll(message: Message, state: FSMContext, tg: int):
         return
     items.append(item)
     quiz_importer.buffer_set(tg, buf.get("target"), items)
+    nc = len(quiz_importer.item_correct(item))
+    many = f"\n☑️ Несколько правильных ответов: <b>{nc}</b>" if nc > 1 else ""
     await _qp_status(message.bot, message.chat.id, state,
-                     f"✅ Вопрос добавлен во временный список\nВсего вопросов: <b>{len(items)}</b>",
+                     f"✅ Вопрос добавлен во временный список{many}\nВсего вопросов: <b>{len(items)}</b>",
                      _qp_main_kb(len(items)))
 
 

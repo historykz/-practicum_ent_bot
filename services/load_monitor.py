@@ -9,6 +9,12 @@
 вопросы ждут очереди дольше 30 секунд, много ошибок отправки, памяти больше MEM_ALERT_MB) —
 владельцам (ADMIN_IDS) уходит сообщение. Одна и та же тревога — не чаще раза в 15 минут.
 
+v122: память. Раз в 10 минут бот возвращает системе освобождённую память (services/mem_tune.trim).
+Тревога о памяти — один раз; повтор только если память выросла ещё на 30% (не раньше чем через час),
+а не каждые 15–30 минут, как раньше. В каждой тревоге кнопки «📟 Нагрузка сейчас», «🧹 Освободить память»
+и «🔕 Не присылать» (настройка в базе, переживает перезапуск). Экран есть и в «⚙️ Админ-панели» →
+«📟 Нагрузка и память».
+
 Здесь же «пульс»: время последней проверки пишется в базу. После перезапуска бот знает, сколько
 он не работал, и честно добавляет это время к попыткам с ограничением времени (channel_tests).
 """
@@ -71,6 +77,109 @@ def rss_mb() -> float:
     except Exception:
         r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         return r / 1048576 if sys.platform == "darwin" else r / 1024
+
+
+# ===================== v122: память — порог, повтор, «не присылать» =====================
+
+TRIM_EVERY = 600                    # раз в 10 минут вернуть системе освобождённую память
+MEM_REPEAT_GROWTH = 1.3             # повторная тревога о памяти — только если выросла ещё на 30%
+MEM_REPEAT_MIN_GAP = 3600           # и не раньше чем через час
+MUTE_KEY = "load_alert_mute"        # settings: {"вид": до какого времени (unix) или 0 — насовсем}
+_mem = {"alerted_mb": None, "alerted_at": 0.0, "last_trim": 0.0}
+KIND_NAMES = {"mem": "о памяти", "db": "о медленной базе", "lag": "о зависании", "queue": "об очереди Telegram",
+              "tg_errors": "об ошибках отправки", "cpu": "о процессоре", "boost": "о платном ускорении"}
+
+
+def mem_threshold() -> float:
+    """Порог тревоги о памяти: MEM_ALERT_MB, а в маленьком контейнере — 80% его предела."""
+    t = float(MEM_ALERT_MB)
+    try:
+        from services import mem_tune
+        lim = mem_tune.limit_mb()
+        if lim:
+            t = min(t, lim * 0.8)
+    except Exception:
+        pass
+    return t
+
+
+def _mutes() -> dict:
+    try:
+        import json
+        row = db.fetchone("SELECT value FROM settings WHERE key=?", (MUTE_KEY,))
+        v = json.loads((row or {}).get("value") or "{}")
+        return v if isinstance(v, dict) else {}
+    except Exception:
+        return {}
+
+
+def is_muted(kind: str) -> bool:
+    m = _mutes()
+    if kind not in m:
+        return False
+    until = float(m.get(kind) or 0)
+    return until == 0 or until > time.time()
+
+
+def set_mute(kind: str, hours=None) -> None:
+    """Не присылать тревоги этого вида: hours=None — насовсем, иначе на столько часов."""
+    import json
+    m = _mutes()
+    m[kind] = 0 if hours is None else time.time() + float(hours) * 3600
+    db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (MUTE_KEY, json.dumps(m)))
+
+
+def unmute(kind: str) -> None:
+    import json
+    m = _mutes()
+    m.pop(kind, None)
+    db.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (MUTE_KEY, json.dumps(m)))
+    if kind == "mem":
+        _mem.update(alerted_mb=None, alerted_at=0.0)
+
+
+def mute_label(kind: str) -> str:
+    m = _mutes()
+    if kind not in m or not is_muted(kind):
+        return ""
+    until = float(m.get(kind) or 0)
+    if until == 0:
+        return "выключены"
+    return "выключены до " + datetime.fromtimestamp(until, timezone(timedelta(hours=5))).strftime("%d.%m %H:%M")
+
+
+async def trim_memory(collect: bool = True) -> dict:
+    """Вернуть системе освобождённую память (в отдельном потоке — не держит бота).
+    collect=False — без полной сборки мусора Python (для планового раза в 10 минут: она держит GIL)."""
+    from services import mem_tune
+    _mem["last_trim"] = time.time()
+    return await asyncio.to_thread(mem_tune.trim, collect)
+
+
+async def check_memory() -> None:
+    """Тревога о памяти: один раз и повтор только при росте на 30%; перед тревогой — попытка освободить."""
+    rss, thr = rss_mb(), mem_threshold()
+    if rss <= thr:
+        if _mem["alerted_mb"] and rss < thr * 0.8:
+            _mem.update(alerted_mb=None, alerted_at=0.0)      # стало нормально — следующий рост снова сообщим
+        return
+    last = _mem["alerted_mb"]
+    if last and (rss < last * MEM_REPEAT_GROWTH or time.time() - _mem["alerted_at"] < MEM_REPEAT_MIN_GAP):
+        return                                                # уже сообщали — молчим (и не трогаем память зря)
+    if is_muted("mem"):
+        return
+    if time.time() - _mem["last_trim"] >= 60:                 # освобождать не чаще раза в минуту
+        try:
+            rss = float((await trim_memory()).get("after") or rss)
+        except Exception as e:
+            log.warning("память: освободить не вышло: %s", e)
+        if rss <= thr:
+            return
+    _mem.update(alerted_mb=rss, alerted_at=time.time())
+    alert("mem", f"Занято памяти {rss:.0f} МБ (порог тревоги {thr:.0f} МБ).\n"
+                 f"Бот работает, это не ошибка. Свободную память бот возвращает сам раз в 10 минут. "
+                 f"Снова напишу, только если память вырастет ещё на 30% (до {rss * MEM_REPEAT_GROWTH:.0f} МБ).",
+          force=True)
 
 
 def cpu_percent() -> float:
@@ -136,7 +245,18 @@ def snapshot() -> dict:
         "db_ms": _last["db_ms"], "db_write_ms": _last["db_write_ms"],
         "uptime_min": int((time.time() - _started) / 60),
         "tg": tg_flow.snapshot(),
+        **_mem_snapshot(),
     }
+
+
+def _mem_snapshot() -> dict:
+    try:
+        from services import mem_tune
+        st = mem_tune.state()
+        return {"mem_limit": mem_tune.limit_mb(), "trim_last": st.get("last"), "trim_supported": st.get("supported"),
+                "arenas": st.get("arenas")}
+    except Exception:
+        return {}
 
 
 def status_text() -> str:
@@ -160,21 +280,32 @@ def status_text() -> str:
         "",
         f"{ok(s['db_write_ms'] < 500)} База: чтение {s['db_ms']:.1f} мс, запись {s['db_write_ms']:.1f} мс",
         f"{ok(s['loop_lag_max'] < 2)} Бот не отвечал максимум {s['loop_lag_max']:.2f} с за минуту",
-        f"{ok(s['rss_mb'] < MEM_ALERT_MB)} Память: {s['rss_mb']:.0f} МБ · процессор: {s['cpu_pct']:.0f}% "
-        f"· нагрузка {s['loadavg']:.1f}",
+        f"{ok(s['rss_mb'] < mem_threshold())} Память: {s['rss_mb']:.0f} МБ (порог тревоги {mem_threshold():.0f} МБ"
+        + (f", предел сервера {s['mem_limit']:.0f} МБ" if s.get('mem_limit') else "") + ")"
+        + f" · процессор: {s['cpu_pct']:.0f}% · нагрузка {s['loadavg']:.1f}",
+        f"🧹 Свободную память бот возвращает раз в 10 мин: " + (
+            f"последний раз {s['trim_last']['before']} → {s['trim_last']['after']} МБ"
+            if s.get('trim_last') else "ещё не было") + (
+            "" if s.get('trim_supported') else " (на этом компьютере не нужно — только на сервере Linux)"),
         f"⏱ Работает без перезапуска: {s['uptime_min']} мин",
     ]
     if tg["last_errors"]:
         lines += ["", "Последние ошибки отправки:"] + [f"• <code>{e[:90]}</code>" for e in tg["last_errors"][-3:]]
+    muted = [f"🔕 Тревоги {KIND_NAMES.get(k, k)}: {mute_label(k)}" for k in _mutes() if is_muted(k)]
+    if muted:
+        lines += [""] + muted
     if _alert_log:
         lines += ["", "Последние тревоги:"] + [f"• {t} — {txt[:80]}" for t, txt in list(_alert_log)[-3:]]
     return "\n".join(lines)
 
 
-def alert(kind: str, text: str) -> None:
-    """Тревога владельцам: не чаще раза в ALERT_COOLDOWN по одному виду."""
+def alert(kind: str, text: str, force: bool = False) -> None:
+    """Тревога владельцам: не чаще раза в ALERT_COOLDOWN по одному виду (force — свой порядок повтора,
+    как у памяти). Выключенные кнопкой «🔕 Не присылать» не уходят (v122)."""
     now = time.time()
-    if now - _alerts_sent.get(kind, 0) < ALERT_COOLDOWN:
+    if not force and now - _alerts_sent.get(kind, 0) < ALERT_COOLDOWN:
+        return
+    if is_muted(kind):
         return
     _alerts_sent[kind] = now
     stamp = datetime.now(timezone(timedelta(hours=5))).strftime("%H:%M")
@@ -184,18 +315,34 @@ def alert(kind: str, text: str) -> None:
         return
     from services import tg_flow
 
+    kb = alert_kb(kind)
+
     async def _send():
         with tg_flow.priority(tg_flow.NORMAL):
             for aid in list(getattr(config, "ADMIN_IDS", []) or [])[:5]:
                 try:
-                    await _bot.send_message(aid, "🚨 <b>Бот под нагрузкой</b>\n" + text + "\n\nПодробно: «📟 Нагрузка сейчас».",
-                                            parse_mode="HTML")
+                    await _bot.send_message(aid, ("🚨 <b>Бот под нагрузкой</b>\n" if kind != "mem" else
+                                                  "🧠 <b>Много занятой памяти</b>\n") + text
+                                            + "\n\nПодробно — кнопка ниже (или «⚙️ Админ-панель» → «📟 Нагрузка и память»).",
+                                            parse_mode="HTML", reply_markup=kb)
                 except Exception:
                     pass
     try:
         asyncio.get_running_loop().create_task(_send())
     except RuntimeError:
         pass
+
+
+def alert_kb(kind: str):
+    """v122: кнопки прямо в тревоге — не надо искать, где смотреть."""
+    from aiogram.types import InlineKeyboardButton as _B, InlineKeyboardMarkup as _M
+    rows = [[_B(text="📟 Нагрузка сейчас", callback_data="ld:show:0")]]
+    if kind == "mem":
+        rows.append([_B(text="🧹 Освободить память", callback_data="ld:trim:0")])
+        rows.append([_B(text="🔕 Не присылать про память", callback_data="ld:mute:mem")])
+    else:
+        rows.append([_B(text="🔕 Не присылать такие сутки", callback_data=f"ld:mute:{kind}")])
+    return _M(inline_keyboard=rows)
 
 
 def check_alerts() -> None:
@@ -210,8 +357,7 @@ def check_alerts() -> None:
                        f"(в очереди {tg['queue_send']}). Telegram пропускает ~{tg['send_rate']:.0f} сообщений в секунду.")
     if tg["errors_60s"] >= 20:
         alert("tg_errors", f"За минуту {tg['errors_60s']} сообщений не ушли после повторов.")
-    if s["rss_mb"] > MEM_ALERT_MB:
-        alert("mem", f"Занято памяти {s['rss_mb']:.0f} МБ.")
+    # память — отдельно, check_memory (v122): сначала освободить, повтор только при росте
     if s["cpu_pct"] > 180:
         alert("cpu", f"Процессор загружен на {s['cpu_pct']:.0f}%.")
 
@@ -232,6 +378,9 @@ async def loop(bot) -> None:
             cpu_percent()
             await asyncio.to_thread(db_probe)
             check_alerts()
+            if time.time() - _mem["last_trim"] >= TRIM_EVERY:
+                await trim_memory(collect=False)
+            await check_memory()
             if os.getenv("LOAD_DEBUG"):
                 from services import channel_tests as _ct, test_runner as _tr
                 log.warning("MAPS poll_map=%s timers=%s locks=%s last=%s apolls=%s sending=%s members=%s rss=%.0f",

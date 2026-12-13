@@ -867,10 +867,12 @@ async def cb_purge_status(call: CallbackQuery):
 
 @router.callback_query(F.data.startswith("ld:"), IsAdmin())
 async def cb_load(call: CallbackQuery):
+    """«📟 Нагрузка сейчас». ld:show|boost|trim:<доступ или 0>; v122: ld:mute|unmute:<вид тревоги>."""
     from services import load_monitor, tg_flow
     parts = call.data.split(":")
-    back = parts[2] if len(parts) > 2 else "0"
-    if parts[1] == "boost":
+    act = parts[1] if len(parts) > 1 else "show"
+    back = parts[2] if len(parts) > 2 and act not in ("mute", "unmute") else "0"
+    if act == "boost":
         if not utils.is_owner(call.from_user.id):
             await call.answer("Только владелец.", show_alert=True)
             return
@@ -883,18 +885,46 @@ async def cb_load(call: CallbackQuery):
         except Exception:
             pass
         await call.answer("⚡ Платное ускорение включено" if on else "Платное ускорение выключено", show_alert=True)
+    elif act == "trim":
+        res = await load_monitor.trim_memory()
+        await call.answer(f"🧹 Память: было {res.get('before')} МБ, стало {res.get('after')} МБ.", show_alert=True)
+    elif act in ("mute", "unmute"):
+        kind = parts[2] if len(parts) > 2 else "mem"
+        name = load_monitor.KIND_NAMES.get(kind, kind)
+        if act == "mute":
+            await asyncio.to_thread(load_monitor.set_mute, kind, None if kind == "mem" else 24)
+            await call.answer(f"🔕 Тревоги {name} больше не придут" if kind == "mem"
+                              else f"🔕 Тревоги {name} не придут сутки", show_alert=True)
+        else:
+            await asyncio.to_thread(load_monitor.unmute, kind)
+            await call.answer(f"🔔 Тревоги {name} снова включены", show_alert=True)
+        try:
+            from services import trash
+            trash.audit(call.from_user.id, None, "bot", "load_alert_" + act, "settings", f"тревоги {name}", None,
+                        "выключены" if act == "mute" else "включены")
+        except Exception:
+            pass
     else:
         await call.answer()
     text = await asyncio.to_thread(load_monitor.status_text)
     text += ("\n\n<i>⚡ Платное ускорение: когда вопросов в очереди больше 40, Telegram пропускает их сверх лимита "
              "~30 сообщений/с за 0,1 звезды Telegram за сообщение (звёзды — на балансе бота). Нет звёзд — "
              "выключится само.</i>")
-    rows = [B("🔄 Обновить", f"ld:show:{back}")]
+    rows = [B("🔄 Обновить", f"ld:show:{back}"), B("🧹 Освободить память", f"ld:trim:{back}")]
+    mem_muted = await asyncio.to_thread(load_monitor.is_muted, "mem")
+    rows.append(B("🔔 Снова присылать тревоги о памяти" if mem_muted else "🔕 Не присылать тревоги о памяти",
+                  "ld:unmute:mem" if mem_muted else "ld:mute:mem"))
+    others = [k for k in load_monitor.KIND_NAMES if k != "mem"]
+    for k in others:
+        if await asyncio.to_thread(load_monitor.is_muted, k):
+            rows.append(B(f"🔔 Снова присылать тревоги {load_monitor.KIND_NAMES[k]}", f"ld:unmute:{k}"))
     if utils.is_owner(call.from_user.id):
         rows.append(B("⚡ Выключить платное ускорение" if tg_flow._boost_allowed() else "⚡ Включить платное ускорение",
                       f"ld:boost:{back}"))
     if back != "0":
         rows.append(B("↩️ К доступу", f"ta:open:{back}"))
+    else:
+        rows.append(B("↩️ В админ-панель", "m:admin"))
     await _show(call, text, KB(*rows))
 
 

@@ -22,6 +22,15 @@ if os.getenv("STORE_PROXY_ONLY") == "1" and __name__ == "__main__":
     store_proxy.run()
     sys.exit(0)
 
+# v122: память на сервере — до запуска любых потоков (services/mem_tune.py): без этого после конкурса
+# процесс держал ~1,5 ГБ и бот каждые полчаса присылал «🚨 Бот под нагрузкой: занято памяти…»
+if __name__ == "__main__":
+    try:
+        from services import mem_tune as _mem_tune
+        _mem_tune.tune()
+    except Exception:
+        pass
+
 from aiogram import Bot, Dispatcher  # noqa: E402
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
@@ -173,6 +182,9 @@ async def main() -> None:
     except Exception as _e:
         logging.warning("зачёт простоя: %s", _e)
     dp = Dispatcher()
+    # v121: проверки кнопок и шагов анкет (F.data…, F.text…, States) — сразу, без пула потоков
+    from services import aiogram_speedup as _speedup
+    _speedup.install()
 
     # Глобальный обработчик ошибок — снимает «загрузку» и не даёт боту падать
     from aiogram.types import ErrorEvent, CallbackQuery
@@ -235,6 +247,8 @@ async def main() -> None:
     dp.callback_query.middleware(anti_mw)
 
     # Routers — порядок важен (общие → специфичные)
+    # v120: ответы кнопками в тесте в чате и «Пройти тест» — первыми (handlers/group_quiz.answer_router)
+    dp.include_router(group_quiz.answer_router)
     dp.include_router(common.router)
     dp.include_router(payments.router)  # платежи Stars — рано
     dp.include_router(announce.router)

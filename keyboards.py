@@ -416,6 +416,7 @@ def admin_menu_kb(lang: str, tg_id: int = None) -> InlineKeyboardMarkup:
         kb.button(text="🎯 Контроль обучения", callback_data="adm:study")
         kb.button(text="📣 Рассылка всем", callback_data="adm:broadcast")
         kb.button(text="📊 Статистика", callback_data="adm:stats")
+        kb.button(text="📟 Нагрузка и память", callback_data="ld:show:0")   # v122: тревоги «Бот под нагрузкой»
         kb.button(text="📖 Конспекты уроков", callback_data="na:home")
         kb.button(text="📕 Конспекты ЕНТ (продажа)", callback_data="adm:conspects")
         kb.button(text="📚 Тексты и автонапоминания", callback_data="adm:notes_msgs")

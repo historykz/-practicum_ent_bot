@@ -1948,11 +1948,10 @@ async def post_random_quiz_polls_to_channel(
             "ORDER BY order_num, id", (q['id'],))
         if len(opts) < 2:
             continue
-        correct_idx = 0
-        for i, o in enumerate(opts):
-            if o['is_correct']:
-                correct_idx = i
-                break
+        opts = opts[:10]
+        correct_all = [i for i, o in enumerate(opts) if o['is_correct']]
+        correct_idx = correct_all[0] if correct_all else 0
+        multi = len(correct_all) > 1
         # Фото вопроса (если есть)
         _qphoto = db.fetchone(
             "SELECT photo_file_id FROM questions WHERE id=?", (q['id'],))
@@ -1963,16 +1962,36 @@ async def post_random_quiz_polls_to_channel(
             except Exception:
                 pass
         try:
-            await bot.send_poll(
-                int(channel_id),
-                question=q['text'][:300],
-                options=[o['text'][:100] for o in opts[:10]],
-                type='quiz',
-                correct_option_id=correct_idx,
-                is_anonymous=True,
-                # БЕЗ open_period — опрос без таймера
-                explanation=(q.get('explanation') or '')[:200] or None,
-            )
+            if multi:
+                # v120: несколько правильных — викторина Telegram так не умеет: обычный опрос
+                # с выбором нескольких, а правильные ответы — под спойлером следующим сообщением
+                await bot.send_poll(
+                    int(channel_id),
+                    question=q['text'][:300],
+                    options=[o['text'][:100] for o in opts],
+                    type='regular',
+                    allows_multiple_answers=True,
+                    is_anonymous=True,
+                )
+                from utils import escape_html as _eh
+                ans = "\n".join(f"• {_eh(opts[i]['text'][:100])}" for i in correct_all)
+                expl = (q.get('explanation') or '').strip()
+                await bot.send_message(
+                    int(channel_id),
+                    "☑️ Правильные ответы: <tg-spoiler>\n" + ans +
+                    (f"\n💡 {_eh(expl[:300])}" if expl else "") + "</tg-spoiler>",
+                    parse_mode="HTML")
+            else:
+                await bot.send_poll(
+                    int(channel_id),
+                    question=q['text'][:300],
+                    options=[o['text'][:100] for o in opts],
+                    type='quiz',
+                    correct_option_id=correct_idx,
+                    is_anonymous=True,
+                    # БЕЗ open_period — опрос без таймера
+                    explanation=(q.get('explanation') or '')[:200] or None,
+                )
             sent += 1
             # Задержка 10 сек между вопросами
             await asyncio.sleep(10)

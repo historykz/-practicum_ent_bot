@@ -250,13 +250,11 @@ async def _send_duel_question(bot: Bot, duel_id: int):
     opts = db.fetchall("SELECT * FROM question_options WHERE question_id=? ORDER BY order_num", (qid,))
     options = [{'id': o['id'], 'text': o['text']} for o in opts]
     random.shuffle(options)
-    # Индекс правильного варианта после перемешивания
-    correct_idx = 0
-    for i, o in enumerate(options):
-        orig = db.fetchone("SELECT is_correct FROM question_options WHERE id=?", (o['id'],))
-        if orig and orig.get('is_correct'):
-            correct_idx = i
-            break
+    # Индексы правильных вариантов после перемешивания (v120: их может быть несколько)
+    right_ids = {o['id'] for o in opts if o.get('is_correct')}
+    correct_all = [i for i, o in enumerate(options) if o['id'] in right_ids]
+    correct_idx = correct_all[0] if correct_all else 0
+    multi = len(correct_all) > 1
 
     # Время из теста
     test_for_time = db.fetchone(
@@ -271,6 +269,7 @@ async def _send_duel_question(bot: Bot, duel_id: int):
     state['answered2'] = False
     state['current_options'] = options
     state['current_correct_idx'] = correct_idx
+    state['current_correct_all'] = correct_all if multi else None
     state['sent_at'] = time.time()
     state['current_time_sec'] = time_sec
 
@@ -293,17 +292,19 @@ async def _send_duel_question(bot: Bot, duel_id: int):
             end_kb = InlineKeyboardMarkup(inline_keyboard=[[
                 InlineKeyboardButton(text="🏳 Завершить дуэль",
                                       callback_data=f"duelquit:{duel_id}")]])
+            # v120: несколько правильных — обычный опрос с выбором нескольких (викторина умеет один)
+            poll_kw = ({"type": "regular", "allows_multiple_answers": True} if multi else
+                       {"type": "quiz", "correct_option_id": correct_idx,
+                        "explanation": (q.get('explanation') or "")[:200] or None})
             msg = await bot.send_poll(
                 chat_id=chat,
                 question=poll_question,
                 options=poll_options,
-                type="quiz",
-                correct_option_id=correct_idx,
                 is_anonymous=False,
                 open_period=open_period,
-                explanation=(q.get('explanation') or "")[:200] or None,
                 protect_content=config.PROTECT_CONTENT,
                 reply_markup=end_kb,
+                **poll_kw,
             )
             state['poll_ids'][msg.poll.id] = pkey
             state['poll_msgs'].append((chat, msg.message_id))
@@ -441,7 +442,12 @@ async def handle_poll_answer(bot: Bot, poll_id: str, user_tg_id: int,
         return
 
     correct_idx = state.get('current_correct_idx', 0)
-    is_correct = (chosen_idx == correct_idx)
+    ca = state.get('current_correct_all')
+    if ca:
+        # v120: верно, только если отмечены все правильные и ни одного лишнего
+        is_correct = {int(x) for x in option_ids} == set(ca)
+    else:
+        is_correct = (chosen_idx == correct_idx)
     elapsed = time.time() - state['sent_at']
     time_sec = state.get('current_time_sec') or config.DUEL_TIME_PER_QUESTION
     speed_factor = max(0.0, 1.0 - elapsed / time_sec)

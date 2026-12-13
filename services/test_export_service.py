@@ -38,16 +38,14 @@ def export_test_to_dict(test_id: int) -> Optional[dict]:
         options = db.fetchall(
             "SELECT * FROM question_options WHERE question_id=? ORDER BY order_num, id",
             (q['id'],))
-        correct_idx = 0
-        for i, opt in enumerate(options):
-            if opt.get('is_correct'):
-                correct_idx = i
-                break
+        correct_all = [i for i, opt in enumerate(options) if opt.get('is_correct')]
         out["questions"].append({
             "text": q.get('text') or '',
             "explanation": q.get('explanation') or '',
             "options": [opt.get('text') or '' for opt in options],
-            "correct_index": correct_idx,
+            "correct_index": correct_all[0] if correct_all else 0,
+            # v120: все правильные (вопрос с несколькими ответами); старые файлы — только correct_index
+            "correct_indexes": correct_all or [0],
         })
     return out
 
@@ -81,12 +79,34 @@ def export_test_to_txt_bytes(test_id: int) -> Optional[bytes]:
     for i, q in enumerate(data['questions'], start=1):
         lines.append(f"{i}. {q['text']}")
         for j, opt in enumerate(q['options']):
-            mark = "✓" if j == q['correct_index'] else "·"
+            mark = "✓" if j in _correct_set(q, len(q['options'])) else "·"
             lines.append(f"   {mark} {chr(ord('A') + j)}) {opt}")
         if q.get('explanation'):
             lines.append(f"   💡 Объяснение: {q['explanation']}")
         lines.append("")
     return "\n".join(lines).encode('utf-8')
+
+
+def _correct_set(q: dict, n: int) -> set:
+    """v120: номера правильных вариантов. Несколько звёздочек = несколько правильных
+    (correct_indexes); старые файлы — один correct_index. Ничего не отмечено — первый."""
+    raw = q.get('correct_indexes')
+    out = set()
+    if isinstance(raw, (list, tuple)):
+        for x in raw:
+            try:
+                x = int(x)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= x < n:
+                out.add(x)
+    if not out:
+        try:
+            x = int(q.get('correct_index') or 0)
+        except (TypeError, ValueError):
+            x = 0
+        out.add(x if 0 <= x < n else 0)
+    return out
 
 
 def import_test_from_dict(data: dict, created_by_tg: int) -> tuple[Optional[int], str]:
@@ -126,9 +146,7 @@ def import_test_from_dict(data: dict, created_by_tg: int) -> tuple[Optional[int]
             if not text or len(options) < 2:
                 skipped += 1
                 continue
-            correct_idx = int(q.get('correct_index') or 0)
-            if correct_idx >= len(options):
-                correct_idx = 0
+            correct = _correct_set(q, len(options))
             qcur = db.execute("""
                 INSERT INTO questions (test_id, text, explanation, order_num,
                                         source_type)
@@ -139,7 +157,7 @@ def import_test_from_dict(data: dict, created_by_tg: int) -> tuple[Optional[int]
                 db.execute("""
                     INSERT INTO question_options (question_id, text, is_correct, order_num)
                     VALUES (?, ?, ?, ?)
-                """, (qid, str(opt_text), 1 if j == correct_idx else 0, j))
+                """, (qid, str(opt_text), 1 if j in correct else 0, j))
             added += 1
 
         msg = f"✅ Тест создан (ID: {test_id}). Добавлено {added} вопросов."
@@ -179,7 +197,7 @@ def export_test_to_star_bytes(test_id: int) -> Optional[bytes]:
         lines.append(f"{i}. {q_text}")
         for j, opt in enumerate(q['options']):
             letter = chr(ord('A') + j)
-            mark = " *" if j == q['correct_index'] else ""
+            mark = " *" if j in _correct_set(q, len(q['options'])) else ""
             # один вариант на строке
             opt_clean = str(opt).strip().replace('\n', ' ')
             lines.append(f"{letter}) {opt_clean}{mark}")
@@ -230,7 +248,7 @@ def parse_star_format(text: str) -> list[dict]:
         if m_q:
             flush()
             cur_q = {"text": m_q.group(2).strip(), "options": [],
-                     "correct_index": None, "explanation": ""}
+                     "correct_index": None, "correct_indexes": [], "explanation": ""}
             continue
         m_opt = re_opt.match(line)
         if m_opt and cur_q is not None:
@@ -241,7 +259,10 @@ def parse_star_format(text: str) -> list[dict]:
             if has_star:
                 # Уберём звёздочку из текста (на всякий)
                 opt_text = opt_text.replace('*', '').strip()
-                cur_q['correct_index'] = len(cur_q['options'])
+                # v120: несколько звёздочек — несколько правильных (раньше брался последний)
+                cur_q['correct_indexes'].append(len(cur_q['options']))
+                if cur_q.get('correct_index') is None:
+                    cur_q['correct_index'] = len(cur_q['options'])
             cur_q['options'].append(opt_text)
             continue
         # Если строка не похожа ни на что — игнорим
@@ -287,9 +308,7 @@ def append_questions_to_test(test_id: int, qs_parsed: list[dict]) -> tuple[int, 
         if not text or len(options) < 2:
             skipped += 1
             continue
-        correct_idx = int(q.get('correct_index') or 0)
-        if correct_idx >= len(options):
-            correct_idx = 0
+        correct = _correct_set(q, len(options))
         qcur = db.execute("""
             INSERT INTO questions (test_id, text, explanation, order_num, source_type)
             VALUES (?, ?, ?, ?, 'imported')
@@ -299,6 +318,6 @@ def append_questions_to_test(test_id: int, qs_parsed: list[dict]) -> tuple[int, 
             db.execute("""
                 INSERT INTO question_options (question_id, text, is_correct, order_num)
                 VALUES (?, ?, ?, ?)
-            """, (qid, str(opt_text), 1 if j == correct_idx else 0, j))
+            """, (qid, str(opt_text), 1 if j in correct else 0, j))
         added += 1
     return added, skipped
