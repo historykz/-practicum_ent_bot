@@ -2505,6 +2505,12 @@ def init_db() -> None:
         """)
         cur.execute("CREATE INDEX IF NOT EXISTS idx_lesson_images_lesson "
                     "ON lesson_images(lesson_id)")
+        # v125: загрузки конспектов ZIP-ом (для отчёта и «↩️ Отменить загрузку»)
+        cur.execute("""CREATE TABLE IF NOT EXISTS conspect_zip_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            actor INTEGER, file_name TEXT, mode TEXT, status TEXT DEFAULT 'running',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP, finished_at TEXT,
+            report TEXT, undo TEXT)""")
         # Хранилище в Telegram: страница конспекта может лежать не файлом на
         # диске, а file_id в Telegram — место на сервере не тратится.
         # image_path тогда пустой, а источник указан в storage.
@@ -3753,6 +3759,9 @@ def init_db() -> None:
             "ALTER TABLE group_quizzes ADD COLUMN mistakes TEXT DEFAULT 'allow'",  # allow | deny
             "ALTER TABLE group_quizzes ADD COLUMN media_delete_at TEXT",
             "ALTER TABLE group_quizzes ADD COLUMN run_id INTEGER",
+            # v123: порядок вопросов и вариантов теста в чате — один на весь тест (по настройке теста)
+            "ALTER TABLE group_quizzes ADD COLUMN question_order TEXT",
+            "ALTER TABLE group_quizzes ADD COLUMN options_order TEXT",
             "ALTER TABLE bot_msg_cleanup ADD COLUMN group_quiz_id INTEGER",
             "CREATE INDEX IF NOT EXISTS idx_bmc_gq ON bot_msg_cleanup(group_quiz_id)",
             "ALTER TABLE test_attempts ADD COLUMN ct_score REAL",

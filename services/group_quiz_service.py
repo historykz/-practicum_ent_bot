@@ -121,8 +121,9 @@ async def start_lobby(bot: Bot, test: dict, chat_id: int,
         pass
 
     # Создаём сессию
-    # v114: формат вопросов в чате — из мастера или настройка теста «👥 В чате: картинки»
-    fmt = fmt or (test.get('group_format') if test.get('group_format') in ('text', 'image') else None) or 'text'
+    # v124: в чатах тесты идут ТОЛЬКО квиз-опросами Telegram (просьба владельца). Режим «картинками с
+    # кнопками А Б С Д» (v114) больше не включается: ни из мастера, ни из настройки теста, ни по расписанию.
+    fmt = 'text'
     db.execute(
         """INSERT INTO group_quizzes (chat_id, test_id, started_by, status, language, fmt, tpq, mistakes, run_id)
            VALUES (?,?,?,?,?,?,?,?,?)""",
@@ -569,6 +570,68 @@ def _list_question_ids(test_id: int) -> list[int]:
     return [r['id'] for r in rows]
 
 
+# ===================== v123: порядок вопросов и вариантов в чате =====================
+# По настройке теста «Вопросы: вразброс / по порядку» и «Варианты ответа: вразброс / по порядку» —
+# как в личке, на сайте и в приложении. В чате порядок один на всех и запоминается в group_quizzes
+# (question_order, options_order): повторная отправка, перезапуск бота и разбор ошибок видят тот же
+# порядок. Тест, начатый до v123 (порядок не записан, а вопросы уже шли), доигрывается по порядку.
+
+def _json_load(raw, default):
+    try:
+        v = json.loads(raw) if raw else default
+        return v if isinstance(v, type(default)) else default
+    except (ValueError, TypeError):
+        return default
+
+
+def _quiz_qids(gq: dict, create: bool = True) -> list[int]:
+    """Вопросы теста в чате в том порядке, в каком их показываем."""
+    stored = _json_load(gq.get('question_order'), [])
+    if stored:
+        return [int(x) for x in stored]
+    base = _list_question_ids(gq['test_id'])
+    if not create:
+        return base
+    import random as _rnd
+    fresh = int(gq.get('current_question_index') or 0) == 0 and not gq.get('current_poll_id')
+    test = db.fetchone("SELECT shuffle_questions, shuffle_options FROM tests WHERE id=?", (gq['test_id'],)) or {}
+    order = list(base)
+    if fresh and test.get('shuffle_questions'):
+        _rnd.shuffle(order)
+    opts0 = "{}" if fresh else json.dumps({"_legacy": 1})   # начат до v123 — варианты тоже не трогаем
+    db.execute("UPDATE group_quizzes SET question_order=COALESCE(question_order, ?), "
+               "options_order=COALESCE(options_order, ?) WHERE id=?", (json.dumps(order), opts0, gq['id']))
+    row = db.fetchone("SELECT question_order, options_order FROM group_quizzes WHERE id=?", (gq['id'],)) or {}
+    gq['question_order'], gq['options_order'] = row.get('question_order'), row.get('options_order')
+    _gq_cache.pop(gq['id'], None)
+    return [int(x) for x in _json_load(row.get('question_order'), [])] or order
+
+
+def _quiz_options(gq: dict, qid: int, create: bool = True) -> list[dict]:
+    """Варианты вопроса в порядке показа в этом тесте (id, text, is_correct)."""
+    rows = [dict(r) for r in db.fetchall(
+        "SELECT id, text, is_correct FROM question_options WHERE question_id=? ORDER BY COALESCE(order_num, id)",
+        (qid,))]
+    orders = _json_load(gq.get('options_order'), {})
+    saved = orders.get(str(qid))
+    if saved:
+        by_id = {r['id']: r for r in rows}
+        out = [by_id.pop(int(i)) for i in saved if int(i) in by_id]
+        return out + [r for r in rows if r['id'] in by_id]       # добавленные после старта — в конец
+    if not create or orders.get("_legacy"):
+        return rows
+    test = db.fetchone("SELECT shuffle_options FROM tests WHERE id=?", (gq['test_id'],)) or {}
+    if not test.get('shuffle_options') or len(rows) < 2:
+        return rows
+    import random as _rnd
+    _rnd.shuffle(rows)
+    orders[str(qid)] = [r['id'] for r in rows]
+    db.execute("UPDATE group_quizzes SET options_order=? WHERE id=?", (json.dumps(orders), gq['id']))
+    gq['options_order'] = json.dumps(orders)
+    _gq_cache.pop(gq['id'], None)
+    return rows
+
+
 async def _send_question(bot: Bot, gq_id: int):
     """Отправить текущий вопрос как Quiz Poll."""
     gq = db.fetchone("SELECT * FROM group_quizzes WHERE id=?", (gq_id,))
@@ -579,7 +642,8 @@ async def _send_question(bot: Bot, gq_id: int):
     if not test:
         return
 
-    qids = _list_question_ids(test['id'])
+    gq = dict(gq)
+    qids = _quiz_qids(gq)                  # v123: по настройке теста — вразброс или по порядку
     idx = gq['current_question_index']
 
     if idx >= len(qids):
@@ -598,10 +662,7 @@ async def _send_question(bot: Bot, gq_id: int):
         await _send_question(bot, gq_id)
         return
 
-    options_rows = db.fetchall(
-        "SELECT id, text, is_correct FROM question_options WHERE question_id=? "
-        "ORDER BY COALESCE(order_num, id)",
-        (qid,))
+    options_rows = _quiz_options(gq, qid)  # v123: варианты вразброс или по порядку (один порядок на весь чат)
     options = [o['text'] for o in options_rows]
     # v120: правильных может быть несколько (несколько «*» при импорте). Викторина Telegram
     # (Quiz Poll) умеет только один — такой вопрос уходит обычным опросом с выбором нескольких
@@ -1384,7 +1445,9 @@ async def resume_quiz(bot: Bot, chat_id: int, requester_tg_id: int = 0) -> tuple
         return False, "no_paused"
     if requester_tg_id and not await _can_control(bot, chat_id, gq, requester_tg_id):
         return False, "no_rights"
-    db.execute("UPDATE group_quizzes SET status='running' WHERE id=?", (gq['id'],))
+    # v124: тест, начатый картинками до обновления, после паузы продолжается квиз-опросами
+    db.execute("UPDATE group_quizzes SET status='running', fmt='text' WHERE id=?", (gq['id'],))
+    _gq_cache.pop(gq['id'], None)
     # Тот же вопрос уйдёт новым опросом. Кто уже ответил на него до паузы, второй раз
     # балл не получит: ответ на вопрос засчитывается один раз (group_quiz_poll_answers)
     await _send_question(bot, gq['id'])
@@ -1700,7 +1763,7 @@ async def send_group_mistakes(bot: Bot, gq_id: int, tg_id: int) -> str:
     from services import question_image as qi
     gq = db.fetchone("SELECT * FROM group_quizzes WHERE id=?", (int(gq_id),))
     u = db.fetchone("SELECT username, first_name, last_name FROM users WHERE tg_id=?", (tg_id,)) or {}
-    qids = _list_question_ids(gq['test_id'])[:max(0, int(gq['current_question_index'] or 0) + 1)]
+    qids = _quiz_qids(dict(gq), create=False)[:max(0, int(gq['current_question_index'] or 0) + 1)]
     ans = {r["question_id"]: r for r in db.fetchall(
         "SELECT question_id, option_index, option_ids, is_correct FROM group_quiz_poll_answers "
         "WHERE group_quiz_id=? AND tg_id=?",
@@ -1716,8 +1779,7 @@ async def send_group_mistakes(bot: Bot, gq_id: int, tg_id: int) -> str:
         q = db.fetchone("SELECT * FROM questions WHERE id=?", (qid,))
         if not q:
             continue
-        opts = db.fetchall("SELECT id, text, is_correct FROM question_options WHERE question_id=? "
-                           "ORDER BY COALESCE(order_num, id)", (qid,))
+        opts = _quiz_options(gq, qid, create=False)   # v123: в том порядке, в каком ученик их видел
         correct = {i for i, o in enumerate(opts) if o["is_correct"]}
         chosen = {int(a["option_index"])} if a and a.get("option_index") is not None else set()
         if a and a.get("option_ids"):          # v120: вопрос с несколькими правильными

@@ -94,6 +94,7 @@ def _subjects_screen():
             "SELECT COUNT(*) AS c FROM lessons l JOIN sections sec ON sec.id=l.section_id "
             "WHERE sec.subject_id=?", (s["id"],))["c"]
         rows.append([_btn(f"{_mode_icon(s)} {s['title']} · {cnt} ур.", f"na:sub:{s['id']}")])
+    rows.append([_btn("📦 Загрузить ZIP-ом (много уроков сразу)", "na:zip")])   # v125
     rows.append([_btn(f"⏱ Срок хранения конспектов: {_ttl_label()}", "na:ttl")])
     rows.append([_btn("🔄 Обновить", "na:home")])
     text = ("📚 <b>Конспекты и ДЗ</b>\n\n"

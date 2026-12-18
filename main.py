@@ -298,6 +298,8 @@ async def main() -> None:
     dp.include_router(_accounts_admin.router)   # учебные аккаунты учеников
     from handlers import menu_admin as _menu_admin
     dp.include_router(_menu_admin.router)       # главное меню бота: кнопки и тексты
+    from handlers import conspect_zip as _conspect_zip
+    dp.include_router(_conspect_zip.router)  # v125: конспекты многих уроков одним ZIP
     dp.include_router(notes_admin.router)  # конспекты и ДЗ прямо в боте
     dp.include_router(backup.router)
     dp.include_router(restore.router)

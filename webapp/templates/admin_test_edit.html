@@ -157,9 +157,10 @@
     </fieldset>
 
     <fieldset class="admin-mode-box">
-      <legend>🔀 Перемешивание</legend>
-      <label class="admin-checkbox"><input type="checkbox" name="shuffle_questions" {% if test.shuffle_questions %}checked{% endif %}> Перемешивать вопросы</label>
-      <label class="admin-checkbox"><input type="checkbox" name="shuffle_options" {% if test.shuffle_options %}checked{% endif %}> Перемешивать варианты ответа (элементы сопоставления и последовательности перемешиваются всегда)</label>
+      <legend>🔀 Порядок: вразброс или по порядку</legend>
+      <label class="admin-checkbox"><input type="checkbox" name="shuffle_questions" {% if test.shuffle_questions %}checked{% endif %}> Вопросы вразброс (галочка снята — по порядку, как в списке)</label>
+      <label class="admin-checkbox"><input type="checkbox" name="shuffle_options" {% if test.shuffle_options %}checked{% endif %}> Варианты ответа вразброс (галочка снята — по порядку: А, Б, С, Д как записаны; элементы сопоставления и последовательности перемешиваются всегда)</label>
+      <p class="admin-hint">Действует везде: в боте в личке, в тестах в чатах, на сайте и в приложении. Начатые попытки доигрываются как были.</p>
     </fieldset>
 
     <fieldset class="admin-mode-box">

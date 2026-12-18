@@ -18,7 +18,7 @@ LATE_GIVE_UP_MINUTES = 15        # группа занята другим тес
 def create(test_id: int, admin_id: int) -> int:
     t = db.fetchone("SELECT time_per_question, group_format FROM tests WHERE id=?", (int(test_id),)) or {}
     cur = db.execute("INSERT INTO group_runs (test_id, chat_id, fmt, tpq, mistakes, status, created_by) "
-                     "VALUES (?,?,?,?,?,?,?)", (int(test_id), 0, t.get("group_format") or "text",
+                     "VALUES (?,?,?,?,?,?,?)", (int(test_id), 0, "text",      # v124: в чатах только квиз-опросы
                                                 int(t.get("time_per_question") or 30), "allow", "draft", admin_id))
     return cur.lastrowid
 
@@ -99,15 +99,13 @@ def summary(run: dict) -> str:
     lines = [f"👥 <b>Тест в групповом чате</b>\n",
              f"📚 Тест: <b>{utils.escape_html(test.get('title') or '')}</b> ({qn} вопр.)",
              f"💬 Группа: {utils.escape_html(run.get('chat_title') or str(run.get('chat_id')))}",
-             f"🖼 Формат: {'картинками, ответ кнопками А Б С Д (выбор видит только сам ученик)' if run.get('fmt') == 'image' else 'текстом (опросы Telegram)'}",
+             "📊 Формат: квиз-опросы Telegram",
              f"⏱ На вопрос: {tpq} сек · весь тест ≈ {ct.duration_text(dur)}",
              "🔄 Попытка: одна — на каждый вопрос засчитывается первый ответ",
              f"📝 Разбор ошибок: {'в личке, 1 раз, 10 минут после теста' if run.get('mistakes') != 'deny' else 'запрещён'}",
              f"🚀 Старт: {ct.when(st) if st else 'сразу'} (сначала лобби: тест начнётся, когда нажмут «Пройти тест» хотя бы 2 человека)"]
     if st:
         lines.append(f"🏁 Окончание ≈ {ct.hm(st + timedelta(seconds=dur + 60))}")
-    if run.get("fmt") == "image":
-        lines.append("🗑 Картинки вопросов удалятся из чата через 24 часа после старта")
     return "\n".join(lines)
 
 

@@ -222,8 +222,8 @@ def finalize_test(title: str, created_by: int, questions: list[dict],
     db.execute(
         "INSERT INTO tests (title, created_by, status, test_type, language, "
         "show_correct, show_explanation, show_results, attempts_limit, "
-        "time_per_question, shuffle_questions) "
-        "VALUES (?, ?, 'active', 'regular', 'ru', ?, ?, ?, ?, ?, ?)",
+        "time_per_question, shuffle_questions, shuffle_options) "
+        "VALUES (?, ?, 'active', 'regular', 'ru', ?, ?, ?, ?, ?, ?, ?)",
         (
             title, created_by,
             1 if settings.get("show_correct", True) else 0,
@@ -232,6 +232,7 @@ def finalize_test(title: str, created_by: int, questions: list[dict],
             int(settings.get("attempts_limit", 0) or 0),
             int(settings.get("time_per_question", 0) or 0),
             1 if settings.get("shuffle_questions", False) else 0,
+            1 if settings.get("shuffle_options", True) else 0,     # v123: раньше всегда «вразброс»
         ),
     )
     test_id = db.fetchone("SELECT last_insert_rowid() AS id")["id"]

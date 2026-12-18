@@ -105,10 +105,43 @@ async def cb_gfmt(call: CallbackQuery):
     if not t:
         await call.answer("Тест не найден.", show_alert=True)
         return
-    new = "text" if (t.get("group_format") or "text") == "image" else "image"
-    db.execute("UPDATE tests SET group_format=? WHERE id=?", (new, test_id))
-    await call.answer("👥 В чате вопросы теперь картинками, ответ — кнопками А Б С Д под картинкой" if new == "image"
-                      else "👥 В чате вопросы теперь опросами Telegram", show_alert=True)
+    # v124: кнопка из старого сообщения — в чатах только квиз-опросы, переключать некуда
+    db.execute("UPDATE tests SET group_format='text' WHERE id=?", (test_id,))
+    await call.answer("📊 В чатах тесты идут только квиз-опросами Telegram. Режима картинками больше нет.",
+                      show_alert=True)
+    from keyboards import admin_test_actions_kb
+    try:
+        await call.message.edit_reply_markup(reply_markup=admin_test_actions_kb(
+            test_id, "ru", is_private=bool(t.get("is_private")), hide_author=bool(t.get("hide_author"))))
+    except Exception:
+        pass
+
+
+@router.callback_query(F.data.startswith("shuf:"), IsAdmin())
+async def cb_shuffle(call: CallbackQuery):
+    """v123: «🔀 Вопросы: вразброс / 🔢 по порядку» и то же для вариантов ответа — в карточке теста.
+    Действует везде: в личке, в чатах, на сайте и в приложении (с новой попытки / нового теста в чате)."""
+    parts = call.data.split(":")
+    if len(parts) != 3 or parts[1] not in ("q", "o") or not parts[2].isdigit():
+        await call.answer()
+        return
+    what, test_id = parts[1], int(parts[2])
+    t = db.fetchone("SELECT * FROM tests WHERE id=?", (test_id,))
+    if not t:
+        await call.answer("Тест не найден.", show_alert=True)
+        return
+    col = "shuffle_questions" if what == "q" else "shuffle_options"
+    new = 0 if t.get(col) else 1
+    db.execute(f"UPDATE tests SET {col}=? WHERE id=?", (new, test_id))
+    try:
+        from services import trash
+        trash.audit(call.from_user.id, None, "bot", "test_settings", "test", t.get("title") or f"тест #{test_id}",
+                    test_id, f"{'вопросы' if what == 'q' else 'варианты'}: {'вразброс' if new else 'по порядку'}")
+    except Exception:
+        pass
+    name = "Вопросы" if what == "q" else "Варианты ответа"
+    await call.answer(f"{'🔀' if new else '🔢'} {name} теперь {'вразброс' if new else 'по порядку'} — в личке, "
+                      f"в чатах, на сайте и в приложении. Начатые попытки доигрываются как были.", show_alert=True)
     from keyboards import admin_test_actions_kb
     try:
         await call.message.edit_reply_markup(reply_markup=admin_test_actions_kb(
@@ -972,28 +1005,30 @@ async def gr_group(call: CallbackQuery, bot: Bot):
     if not present:
         await _show(call, note, KB(B("🔄 Проверить снова", call.data), B("↩️ Назад", f"gr:new:{run['test_id']}")))
         return
-    await _show(call, f"{note}\n\n🖼 <b>Как отправлять вопросы в группе?</b>\n\nКартинками: бот сам нарисует вопрос и "
-                      "варианты (одна картинка на всех, без водяного знака), под ней кнопки А Б С Д. Каждый видит только "
-                      "свой выбор, после вопроса бот покажет правильный ответ.",
-                KB(B("🖼 В виде изображений", f"gr:f:{run['id']}:image"), B("📝 В текстовом формате (опросы)",
-                                                                           f"gr:f:{run['id']}:text"),
+    # v124: вопроса «картинками или опросами» больше нет — в чатах всегда квиз-опросы Telegram
+    grs.update(run["id"], fmt="text")
+    await _ask_tpq(call, run, f"{note}\n\n📊 Вопросы придут квиз-опросами Telegram.\n\n")
+
+
+async def _ask_tpq(call: CallbackQuery, run: dict, head: str = "") -> None:
+    cur = int(run.get("tpq") or 30)
+    opts = sorted({10, 15, 20, 30, 45, 60, cur})
+    await _show(call, f"{head}⏱ <b>Сколько секунд на каждый вопрос?</b>",
+                KB([InlineKeyboardButton(text=(f"✅ {v}" if v == cur else str(v)), callback_data=f"gr:t:{run['id']}:{v}")
+                    for v in opts[:4]],
+                   [InlineKeyboardButton(text=(f"✅ {v}" if v == cur else str(v)), callback_data=f"gr:t:{run['id']}:{v}")
+                    for v in opts[4:]],
                    B("↩️ Назад", f"gr:new:{run['test_id']}")))
 
 
 @router.callback_query(F.data.startswith("gr:f:"), IsAdmin())
 async def gr_fmt(call: CallbackQuery):
+    """Кнопка из старого сообщения (до v124): формат всегда «опросы»."""
     from services import group_runs as grs
     run = _gr(call.data)
-    grs.update(run["id"], fmt="image" if call.data.endswith(":image") else "text")
-    await call.answer()
-    cur = int(run.get("tpq") or 30)
-    opts = sorted({10, 15, 20, 30, 45, 60, cur})
-    await _show(call, "⏱ <b>Сколько секунд на каждый вопрос?</b>",
-                KB([InlineKeyboardButton(text=(f"✅ {v}" if v == cur else str(v)), callback_data=f"gr:t:{run['id']}:{v}")
-                    for v in opts[:4]],
-                   [InlineKeyboardButton(text=(f"✅ {v}" if v == cur else str(v)), callback_data=f"gr:t:{run['id']}:{v}")
-                    for v in opts[4:]],
-                   B("↩️ Назад", f"gr:g:{run['id']}:{run['chat_id']}")))
+    grs.update(run["id"], fmt="text")
+    await call.answer("📊 В чатах тесты идут только квиз-опросами Telegram")
+    await _ask_tpq(call, run)
 
 
 @router.callback_query(F.data.startswith("gr:t:"), IsAdmin())
