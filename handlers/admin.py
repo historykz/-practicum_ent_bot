@@ -189,7 +189,7 @@ async def s_time_btn(call: CallbackQuery, state: FSMContext, user: dict):
     except ValueError:
         tpq = config.DEFAULT_TIME_PER_QUESTION
     await state.update_data(time_per_question=tpq)
-    await _ask_paid(call.message, state, lang)
+    await _ask_shuffle_q(call.message, state)
     await call.answer()
 
 
@@ -201,7 +201,34 @@ async def s_time_manual(message: Message, state: FSMContext, user: dict):
     except ValueError:
         tpq = config.DEFAULT_TIME_PER_QUESTION
     await state.update_data(time_per_question=tpq)
-    await _ask_paid(message, state, lang)
+    await _ask_shuffle_q(message, state)
+
+
+# v123: порядок вопросов и вариантов — спрашиваем при создании (потом меняется в карточке теста)
+async def _ask_shuffle_q(msg, state: FSMContext):
+    from keyboards import shuffle_choice_kb
+    await state.set_state(TestCreateStates.shuffle_questions)
+    await msg.answer("🔀 <b>Вопросы в тесте — вразброс или по порядку?</b>\n\n"
+                     "«По порядку» — как в списке вопросов. Действует в личке, в чатах, на сайте и в приложении.",
+                     reply_markup=shuffle_choice_kb("newshuf_q"), parse_mode="HTML")
+
+
+@router.callback_query(TestCreateStates.shuffle_questions, F.data.startswith("newshuf_q:"), IsAdmin())
+async def s_shuffle_q(call: CallbackQuery, state: FSMContext, user: dict):
+    from keyboards import shuffle_choice_kb
+    await state.update_data(shuffle_questions=call.data.endswith(":1"))
+    await state.set_state(TestCreateStates.shuffle_options)
+    await call.message.answer("🔀 <b>Варианты ответа — вразброс или по порядку?</b>\n\n"
+                              "«По порядку» — А, Б, С, Д как записаны в вопросе.",
+                              reply_markup=shuffle_choice_kb("newshuf_o"), parse_mode="HTML")
+    await call.answer()
+
+
+@router.callback_query(TestCreateStates.shuffle_options, F.data.startswith("newshuf_o:"), IsAdmin())
+async def s_shuffle_o(call: CallbackQuery, state: FSMContext, user: dict):
+    await state.update_data(shuffle_options=call.data.endswith(":1"))
+    await _ask_paid(call.message, state, user.get('language') or 'ru')
+    await call.answer()
 
 
 async def _ask_paid(msg, state: FSMContext, lang: str):

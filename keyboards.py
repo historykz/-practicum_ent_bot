@@ -453,12 +453,32 @@ def admin_tests_list_kb(tests: list[dict], lang: str) -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 
+def shuffle_choice_kb(prefix: str) -> InlineKeyboardMarkup:
+    """v123: мастер создания теста — «🔀 Вразброс» / «🔢 По порядку»."""
+    kb = InlineKeyboardBuilder()
+    kb.button(text="🔀 Вразброс", callback_data=f"{prefix}:1")
+    kb.button(text="🔢 По порядку", callback_data=f"{prefix}:0")
+    kb.button(text="❌ Отмена", callback_data="cancel")
+    kb.adjust(2, 1)
+    return kb.as_markup()
+
+
 def admin_test_actions_kb(test_id: int, lang: str, is_private: bool = False,
                           hide_author: bool = False) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="✏️ Редактировать вопросы", callback_data=f"qe:list:{test_id}")
     kb.button(text="📝 Изменить название", callback_data=f"admedit_title:{test_id}")
     kb.button(text="⏱ Изменить таймер", callback_data=f"admedit_timer:{test_id}")
+    # v123: порядок вопросов и вариантов — в личке, в чатах, на сайте и в приложении
+    try:
+        import database as _db0
+        _sh = _db0.fetchone("SELECT shuffle_questions, shuffle_options FROM tests WHERE id=?", (test_id,)) or {}
+    except Exception:
+        _sh = {}
+    kb.button(text=("🔀 Вопросы: вразброс" if _sh.get("shuffle_questions") else "🔢 Вопросы: по порядку"),
+              callback_data=f"shuf:q:{test_id}")
+    kb.button(text=("🔀 Варианты ответа: вразброс" if _sh.get("shuffle_options") else "🔢 Варианты ответа: по порядку"),
+              callback_data=f"shuf:o:{test_id}")
     kb.button(text="📝 Импорт текстом", callback_data=f"admimport_text:{test_id}")
     kb.button(text="📥 Импорт Quiz Poll", callback_data=f"admimport_poll:{test_id}")
     kb.button(text="🖼 Импорт ZIP (с картинками)", callback_data=f"admimport_zip:{test_id}")
@@ -478,12 +498,7 @@ def admin_test_actions_kb(test_id: int, lang: str, is_private: bool = False,
         _fmt = None
     kb.button(text=("🖼 Вопросы картинками: ✅ вкл" if _fmt == "image" else "🖼 Вопросы картинками: выкл"),
               callback_data=f"qfmt:{test_id}")
-    try:
-        _gfmt = (_db.fetchone("SELECT group_format FROM tests WHERE id=?", (test_id,)) or {}).get("group_format")
-    except Exception:
-        _gfmt = None
-    kb.button(text=("👥 В чате: 🖼 картинками" if _gfmt == "image" else "👥 В чате: 📝 текстом (опросы)"),
-              callback_data=f"gfmt:{test_id}")
+    # v124: кнопки «👥 В чате: картинками / опросами» нет — в чатах всегда квиз-опросы Telegram
     kb.button(text="👥 Провести в групповом чате", callback_data=f"gr:new:{test_id}")
     kb.button(text="📤 Экспорт JSON", callback_data=f"admexport_json:{test_id}")
     kb.button(text="📋 Черновики", callback_data=f"admdrafts:{test_id}")

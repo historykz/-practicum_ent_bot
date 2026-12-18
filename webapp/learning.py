@@ -3368,6 +3368,7 @@ async def admin_confirm_draft(request: web.Request) -> web.Response:
         "attempts_limit": data.get("attempts_limit") or 0,
         "time_per_question": data.get("time_per_question") or 0,
         "shuffle_questions": data.get("shuffle_questions") == "on",
+        "shuffle_options": data.get("shuffle_options") == "on",      # v123
     }
     sec_id = (await asyncio.to_thread(
         db.fetchone, "SELECT section_id FROM lesson_test_drafts WHERE id=?", (draft_id,))
@@ -4209,6 +4210,7 @@ async def admin_test_settings(request: web.Request) -> web.Response:
         int(data.get("attempts_limit") or 0),
         int(data.get("time_per_question") or 0),
         1 if data.get("shuffle_questions") == "on" else 0,
+        1 if data.get("shuffle_options") == "on" else 0,             # v123: варианты вразброс / по порядку
         1 if data.get("allow_retry_wrong") == "on" else 0,
         1 if data.get("hide_author") == "on" else 0,
         test_id,
@@ -4216,7 +4218,7 @@ async def admin_test_settings(request: web.Request) -> web.Response:
     await asyncio.to_thread(
         db.execute,
         "UPDATE tests SET show_correct=?, show_explanation=?, show_results=?, "
-        "attempts_limit=?, time_per_question=?, shuffle_questions=?, "
+        "attempts_limit=?, time_per_question=?, shuffle_questions=?, shuffle_options=?, "
         "allow_retry_wrong=?, hide_author=? WHERE id=?",
         settings,
     )

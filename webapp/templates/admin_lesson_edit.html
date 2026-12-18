@@ -229,7 +229,8 @@
       <input type="number" name="attempts_limit" value="{{ test.attempts_limit or 0 }}" min="0">
       <label>Время на вопрос, секунд (0 = без таймера)</label>
       <input type="number" name="time_per_question" value="{{ test.time_per_question or 0 }}" min="0">
-      <label class="admin-checkbox"><input type="checkbox" name="shuffle_questions" {% if test.shuffle_questions %}checked{% endif %}> Перемешивать порядок вопросов</label>
+      <label class="admin-checkbox"><input type="checkbox" name="shuffle_questions" {% if test.shuffle_questions %}checked{% endif %}> Вопросы вразброс (галочка снята — по порядку, как в списке)</label>
+      <label class="admin-checkbox"><input type="checkbox" name="shuffle_options" {% if test.shuffle_options %}checked{% endif %}> Варианты ответа вразброс (галочка снята — по порядку: А, Б, С, Д как записаны)</label>
       <label class="admin-checkbox"><input type="checkbox" name="allow_retry_wrong" {% if test.allow_retry_wrong %}checked{% endif %}>
         🔁 Разрешить работу над ошибками — после теста ученик сможет прогнать
         заново только те вопросы, где ошибся (попытка не тратится)</label>

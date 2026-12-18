@@ -273,7 +273,14 @@ def create_redo_attempt(prev_attempt_id: int) -> Optional[int]:
     test = get_test(prev['test_id'])
     if not test:
         return None
-    random.shuffle(qids)
+    if test["shuffle_questions"]:
+        random.shuffle(qids)
+    else:                                   # v123: «по порядку» — как шли в той попытке
+        try:
+            pos = {q: i for i, q in enumerate(json.loads(prev.get("question_order") or "[]"))}
+        except (ValueError, TypeError):
+            pos = {}
+        qids.sort(key=lambda q: (pos.get(q, 10 ** 9), q))
     # Перемешать варианты
     options_order = {}
     if test["shuffle_options"]:

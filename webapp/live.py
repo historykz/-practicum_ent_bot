@@ -64,10 +64,17 @@ def _question_at(room, idx):
     return (dict(q) if q else None), len(qids)
 
 
-def _options(qid, shuffle=False):
+def _options(qid, shuffle=False, room=None):
     opts = [dict(o) for o in db.fetchall(
         "SELECT id, text, is_correct FROM question_options WHERE question_id=? ORDER BY order_num, id",
         (qid,))]
+    if room is not None and not shuffle:
+        # v123: «Варианты ответа вразброс» — в живом тесте тоже. Порядок один на комнату и вопрос
+        # (у всех одинаковый и не меняется при обновлении страницы); ответ хранится по id варианта.
+        t = db.fetchone("SELECT shuffle_options FROM tests WHERE id=?", (room["test_id"],)) or {}
+        if t.get("shuffle_options"):
+            random.Random(f"live:{room['id']}:{qid}").shuffle(opts)
+        return opts
     if shuffle:
         random.shuffle(opts)
     return opts
@@ -285,7 +292,7 @@ def _player_state(room, tg_id):
             "id": q["id"], "text": q["text"],
             "image": q.get("web_image_path"),
             "options": [{"id": o["id"], "text": o["text"]}
-                        for o in _options(q["id"])],
+                        for o in _options(q["id"], room=room)],
         }
         out["remaining"] = round(_remaining_seconds(room), 1)
         out["time_total"] = room["time_per_question"]
@@ -312,7 +319,7 @@ def _player_state(room, tg_id):
 
 
 def _question_stats(room, q):
-    opts = _options(q["id"])
+    opts = _options(q["id"], room=room)
     counts = {o["id"]: 0 for o in opts}
     rows = db.fetchall(
         "SELECT option_id, COUNT(*) c FROM live_answers WHERE room_id=? AND question_index=? "

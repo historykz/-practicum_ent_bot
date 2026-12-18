@@ -4,6 +4,7 @@
   - Скачать резервную копию (ZIP)
   - Восстановить из файла (заменить / добавить)
   - Найти вопрос по серийному номеру
+  - Найти ученика по ID (v123): карточка с юзернеймом или ссылкой на профиль и вся история, Excel
 """
 import asyncio
 import os
@@ -29,6 +30,7 @@ log = logging.getLogger(__name__)
 class BackupStates(StatesGroup):
     waiting_file = State()
     waiting_findq = State()
+    waiting_finduser = State()
     waiting_formula_txt = State()
 
 
@@ -38,6 +40,7 @@ def _menu_kb() -> InlineKeyboardMarkup:
     kb.button(text="♻️ Восстановить бэкап", callback_data="adm:restore")
     kb.button(text="📋 Журнал восстановлений", callback_data="rst:log")
     kb.button(text="🔍 Найти вопрос по номеру", callback_data="bkp:findq")
+    kb.button(text="👤 Найти ученика по ID", callback_data="bkp:finduser")
     kb.button(text="↩️ В админку", callback_data="m:admin")
     kb.adjust(1)
     return kb.as_markup()
@@ -434,6 +437,141 @@ async def msg_findq(message: Message, state: FSMContext):
     # Используем карточку из appeals
     from handlers.appeals import _show_question_card
     await _show_question_card(message, q)
+
+
+# ===================== ПОИСК УЧЕНИКА (v123) =====================
+
+_FINDUSER_HELP = (
+    "👤 <b>Найти ученика</b>\n\n"
+    "Пришли одно из:\n"
+    "• Telegram ID: <code>123456789</code>\n"
+    "• юзернейм: <code>@username</code> или ссылку <code>t.me/username</code>\n"
+    "• номер в базе: <code>#12</code>\n"
+    "• телефон: <code>+77001234567</code>\n"
+    "• или просто перешли сюда любое сообщение ученика.\n\n"
+    "Пришлю юзернейм (или ссылку на профиль, если юзернейма нет) и всю историю тестов.\n"
+    "/cancel — отмена.")
+
+
+def _user_kb(u: dict) -> InlineKeyboardMarkup:
+    rows = []
+    if u.get("username"):
+        rows.append([InlineKeyboardButton(text="💬 Открыть в Telegram", url=f"https://t.me/{u['username']}")])
+    rows += [[InlineKeyboardButton(text="📥 Вся история в Excel", callback_data=f"usr:xlsx:{u['id']}")],
+             [InlineKeyboardButton(text="🔄 Обновить", callback_data=f"usr:card:{u['id']}"),
+              InlineKeyboardButton(text="🔍 Найти другого", callback_data="bkp:finduser")],
+             [InlineKeyboardButton(text="↩️ В админку", callback_data="m:admin")]]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _send_user_card(message: Message, u: dict, edit: bool = False) -> None:
+    from services import user_lookup
+    h = await asyncio.to_thread(user_lookup.history, u)
+    text = user_lookup.card_text(u, h)
+    kb = _user_kb(u)
+    if edit:
+        try:
+            await message.edit_text(text, reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True)
+            return
+        except Exception as e:
+            if "not modified" in str(e):
+                return
+    await message.answer(text, reply_markup=kb, parse_mode="HTML", disable_web_page_preview=True)
+
+
+def _forwarded_tg(message: Message):
+    """ID автора пересланного сообщения: число, «hidden» (скрыл профиль) или None (не пересылка)."""
+    fo = getattr(message, "forward_origin", None)
+    if fo is not None:
+        su = getattr(fo, "sender_user", None)
+        if su is not None:
+            return su.id
+        return "hidden" if getattr(fo, "sender_user_name", None) else None
+    ff = getattr(message, "forward_from", None)
+    if ff is not None:
+        return ff.id
+    return "hidden" if getattr(message, "forward_sender_name", None) else None
+
+
+async def _find_and_show(message: Message, query: str) -> bool:
+    from services import user_lookup
+    u = await asyncio.to_thread(user_lookup.find, query)
+    if not u:
+        await message.answer(
+            f"⚠️ Ученик <code>{utils.escape_html(query[:80])}</code> не найден.\n"
+            "Он ещё ни разу не писал боту и не заходил на сайт, или ID неверный.",
+            parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🔍 Искать ещё", callback_data="bkp:finduser")],
+                [InlineKeyboardButton(text="↩️ В админку", callback_data="m:admin")]]))
+        return False
+    await _send_user_card(message, u)
+    return True
+
+
+@router.callback_query(F.data == "bkp:finduser", IsAdmin())
+async def cb_finduser_ask(call: CallbackQuery, state: FSMContext):
+    await state.set_state(BackupStates.waiting_finduser)
+    await call.message.answer(_FINDUSER_HELP, parse_mode="HTML")
+    await call.answer()
+
+
+@router.message(BackupStates.waiting_finduser, IsAdmin())
+async def msg_finduser(message: Message, state: FSMContext):
+    if message.text and message.text.startswith('/cancel'):
+        await state.clear()
+        await message.answer("❌ Отменено.")
+        return
+    fwd = _forwarded_tg(message)
+    if fwd == "hidden":
+        await state.clear()
+        await message.answer("⚠️ Ученик скрыл свой профиль в пересланных сообщениях — Telegram не даёт его ID. "
+                             "Пришли его ID или @username.",
+                             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                                 [InlineKeyboardButton(text="🔍 Искать ещё", callback_data="bkp:finduser")]]))
+        return
+    query = str(fwd) if fwd else (message.text or message.caption or "").strip()
+    if not query:
+        await message.answer("Пришли ID, @username, #номер или перешли сообщение ученика. /cancel — отмена.")
+        return
+    await state.clear()
+    await _find_and_show(message, query)
+
+
+@router.message(Command("user"), IsAdmin())
+async def cmd_user(message: Message, state: FSMContext):
+    """/user 123456789 — то же, что «👤 Найти ученика по ID»."""
+    arg = (message.text or "").split(maxsplit=1)
+    if len(arg) < 2:
+        await state.set_state(BackupStates.waiting_finduser)
+        await message.answer(_FINDUSER_HELP, parse_mode="HTML")
+        return
+    await _find_and_show(message, arg[1].strip())
+
+
+@router.callback_query(F.data.startswith("usr:"), IsAdmin())
+async def cb_user(call: CallbackQuery):
+    from aiogram.types import BufferedInputFile
+    from services import user_lookup
+    parts = call.data.split(":")
+    try:
+        uid = int(parts[2])
+    except (IndexError, ValueError):
+        await call.answer()
+        return
+    u = db.fetchone("SELECT * FROM users WHERE id=?", (uid,))
+    if not u:
+        await call.answer("Ученик не найден.", show_alert=True)
+        return
+    u = dict(u)
+    if parts[1] == "xlsx":
+        await call.answer("Готовлю Excel…")
+        blob, fname = await asyncio.to_thread(user_lookup.history_xlsx, u)
+        await call.message.answer_document(BufferedInputFile(blob, fname),
+                                           caption=f"📥 История: {utils.escape_html(user_lookup.display_name(u))}",
+                                           parse_mode="HTML")
+        return
+    await call.answer()
+    await _send_user_card(call.message, u, edit=True)
 
 
 # ===================== ГЕНЕРАТОР КАРТИНОК ФОРМУЛ =====================
